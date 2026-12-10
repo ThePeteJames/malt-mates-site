@@ -1,16 +1,30 @@
 {
   "name": "Maltmates",
   "short_name": "Maltmates",
-  "description": "Scan your whiskey bottles onto a shelf.",
+  "description": "Your whiskey shelf. Scan a bottle with your phone and it lands on the shelf.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#120c07",
-  "theme_color": "#120c07",
+  "background_color": "#f4f0e8",
+  "theme_color": "#f4f0e8",
   "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
-  ]
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "id": "./"
 }
