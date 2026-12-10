@@ -1253,6 +1253,19 @@
 
   /* ---- install as an app ---- */
   if ("serviceWorker" in navigator && window.top === window.self && location.protocol === "https:") {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
+    // A new version takes over as soon as it's installed; reload once so it shows straight away.
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || reloaded || window.MMScanner?.isOpen) return;
+      reloaded = true;
+      location.reload();
+    });
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {
+      // Check for a new version each time the app comes back to the front.
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") reg.update().catch(() => {});
+      });
+    }).catch(() => {});
   }
 })();
