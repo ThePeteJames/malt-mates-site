@@ -1,7 +1,7 @@
 /* Maltmates cut-out: the model (MediaPipe's interactive segmenter with magic_touch) plus the clean-up.
    Runs in the worker, or on the page if the worker can't start. Everything stays on the phone. */
 import { InteractiveSegmenterLegacy } from './mediapipe/vision_bundle.mjs';
-import { finish, component } from './cutout-core.mjs';
+import { finish, component, lathe } from './cutout-core.mjs';
 import { crown } from './cutout-u2.mjs';
 
 const here = (p) => new URL(p, import.meta.url).href;
@@ -115,6 +115,9 @@ export async function cutout({ rgba, w, h, kp, alpha, maxH, crown: useCrown = tr
   }
   if (!crowned || (!crowned.done && crowned.why !== 'nothing on top')) { try { climbNeck(seg, img, m, kp); } catch {} }
   const out = finish({ rgba, w, h, mask: m.mask, mw: m.mw, mh: m.mh, kp, alpha, maxH: maxH || 900 });
+  // a bottle is round: redraw the outline as one smooth shape, the same both sides, upright and level
+  try { const L = lathe(out); if (L) Object.assign(out, { rgba: L.rgba, w: L.w, h: L.h, prof: L.prof, raw: L.raw, lv: L.lv }); }
+  catch (e) { out.latheErr = String(e && e.message || e); }
   out.crown = crowned ? (crowned.why === 'load' ? 'failed' : 'ran') : 'skipped';
   return out;
 }

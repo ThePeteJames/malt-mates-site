@@ -3,7 +3,7 @@
    window.MMCutout.run(onDone)  onDone(rec) is called after each bottle is re-cut. */
 (() => {
   "use strict";
-  const VERSION = 4, MAX_TRIES = 3, JOB_MS = 120000;
+  const VERSION = 5, MAX_TRIES = 3, JOB_MS = 120000;
   let worker = null, workerTried = false, seq = 0, running = false, again = false;
   const waiting = new Map();
 
@@ -110,11 +110,11 @@
     if (frontNeeds(rec)) {
       try {
         const job = await jobFor(rec);
-        job.maxH = 1600;
+        job.maxH = 2200;
         const out = await runJob(job);
         // if the second model couldn't be fetched (offline), keep this cut but try again another time
         const full = out.crown !== "failed";
-        Object.assign(patch, { cut: await toPng(out), ar: out.w / out.h, cutV: full ? VERSION : VERSION - 0.5, cutAngle: out.angle, cutErr: "" },
+        Object.assign(patch, { cut: await toPng(out), ar: out.w / out.h, cutV: full ? VERSION : VERSION - 0.5, cutAngle: out.angle, cutErr: "", prof: out.prof || null, raw: out.raw || null },
           full ? {} : { cutTries: (rec.cutTries || 0) + 1 });
       } catch (e) { Object.assign(patch, { cutErr: String(e && e.message || e), cutTries: (rec.cutTries || 0) + 1 }); }
     }
@@ -169,7 +169,7 @@
     let out;
     try { out = await inWorker(job); }
     catch (e1) { out = await onPage(job); }
-    return { cut: await toPng(out), ar: out.w / out.h, cutV: VERSION - 0.5, cutAngle: out.angle, box: out.box };
+    return { cut: await toPng(out), ar: out.w / out.h, cutV: VERSION - 0.5, cutAngle: out.angle, box: out.box, prof: out.prof || null, raw: out.raw || null };
   }
   // Where the bottle under the crosshair is in a small picture of the view (used live while scanning).
   async function detect(canvas, kp) {

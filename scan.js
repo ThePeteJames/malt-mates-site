@@ -557,7 +557,7 @@ function stepAim(t, dt, kind){
   // The same words in the same order on every scan, so the movement becomes a habit:
   // fill the screen with the label, hold still; pull back slowly, hold still.
   if (placed && !S.steadyOk) S.dotWarn = t;
-  hint(placed ? (S.steadyOk ? 'Hold still' : 'Slower') : kind === 'label' ? 'Fill the screen with the label' : 'Pull back until both end dots show');
+  hint(placed ? (S.steadyOk ? 'Hold still' : 'Slower') : kind === 'label' ? 'Fill the screen with the label' : det.box ? 'Get the whole bottle in view' : 'Point at a bottle');
   return S.hold >= (kind === 'label' ? HOLD*1.4 : HOLD) && S.cand;
 }
 
@@ -582,6 +582,7 @@ function verifyWhole(shot){
     const b = res.box || {}, e = 0.006;
     v.res = res;
     if (b.top <= e) v.why = 'cap'; else if (b.bot >= 1-e) v.why = 'base'; else if (b.left <= e || b.right >= 1-e) v.why = 'side';
+    else if (res.raw && res.raw.asym > 0.6) v.why = 'shape';   // the outline took in something beside the bottle: one more go
     v.state = v.why ? 'bad' : 'ok';
   }).catch(err => { if (S.verify === v){ v.state = 'error'; v.err = String(err && err.message || err); } });
 }
@@ -590,7 +591,8 @@ function verifyWhole(shot){
 function retakeIfBad(){
   const v = S.verify;
   if (!v || v.state !== 'bad') return false;
-  if (v.why === 'base') S.tightBot = (S.tightBot||0) + 1; else S.tight = (S.tight||0) + 1;
+  if ((S.tries = (S.tries || 0) + 1) > 2){ v.state = 'ok'; return false; } // asked twice: keep the best there is
+  if (v.why === 'base') S.tightBot = (S.tightBot||0) + 1; else if (v.why !== 'shape') S.tight = (S.tight||0) + 1;
   S.retake = v.why;   // no new words: it just asks for a little more pulling back
   S.whole = null; S.sides = []; S.verify = null; dotsReset(['cap', 'base', 'left', 'right']); buzz([30,60,30]); startStep('back');
   return true;
@@ -602,7 +604,7 @@ function retakeIfBad(){
    bottle page shows when you turn the bottle, and they see the label's edges (the strength, the size).
    How far round you are is measured from the label: a small grey strip across it is compared with the
    straight-on picture turned by each angle (see MMTurn.estimate). */
-const SIDE = 0.42, SIDE_MAX = 0.85, SIDE_WAIT = 12, SIDE_HOLD = 0.35, FAST = 1.1;
+const SIDE = 0.3, SIDE_MAX = 0.9, SIDE_WAIT = 9, SIDE_HOLD = 0.25, FAST = 1.4;
 const GW = 48, GH = 32, bcv = document.createElement('canvas'), bctx = bcv.getContext('2d', { willReadFrequently:true });
 bcv.width = GW; bcv.height = GH;
 function strip(draw, box, rel){
@@ -658,7 +660,7 @@ function stepSide(t, dt){
   // moving round towards the left brings the label's left edge to the middle (and the other way)
   const id = S.sidePhi > 0 ? 'left' : 'right', a = Math.abs(S.sidePhi);
   const inside = mode==='demo' || (b && b.x0 > vw*0.01 && b.x1 < vw*0.99 && b.y0 > vh*0.01 && b.y1 < vh*0.99);
-  const reached = !S.dots[id] && a >= SIDE && a <= SIDE_MAX && inside && S.sideScore > 0.45;
+  const reached = !S.dots[id] && a >= SIDE && a <= SIDE_MAX && inside && S.sideScore > 0.4;
   S.fast = mode !== 'demo' && (S.rate > FAST || vis.moving >= 0.9 || vis.diff >= 10);
   S.ok = reached && !S.fast; S.target = reached ? id : '';
   for (const k of ['left', 'right']) if (k !== id || !reached) S.sideHold[k] = Math.max(0, S.sideHold[k] - dt*2);
@@ -677,7 +679,7 @@ function stepSide(t, dt){
   }
   S.hold = reached ? S.sideHold[id] : 0;
   const left = (S.dots.left ? 0 : 1) + (S.dots.right ? 0 : 1);
-  hint(reached ? (S.fast ? 'Slower' : 'Hold still') : left === 2 ? 'Move round towards a dot' : 'Now towards the other dot');
+  hint(reached ? (S.fast ? 'Slower' : 'Hold still') : left === 2 ? 'Move round it a little, either way' : 'Now a little round the other way');
   if (!left) return true;
   if (t - S.t0 > SIDE_WAIT){ dotDone('left', 'skip'); dotDone('right', 'skip'); return true; }
   return false;
@@ -962,7 +964,7 @@ function step(t, dt){
   if (S.phase === 'net' || S.phase === 'label' || S.phase === 'back' || S.phase === 'side' || S.phase === 'next') detectTick(t);
   S.rotPh += dt * (reduced ? 0 : 0.35);
 
-  if (S.phase === 'search'){ startNet(); }
+  if (S.phase === 'search'){ startStep('back'); S.whole = null; S.label = null; S.sides = []; S.tries = 0; }
   if (S.phase === 'net'){
     if (stepNet(t, dt)){ verifyWhole(S.whole); S.phase = 'check'; S.t0 = t; clink(false); buzz(10); }
   }
@@ -1183,9 +1185,27 @@ function drawCues(t){
       }
     }
   }
-  drawTrackDots(t);
+  if (S.phase === 'side' || S.phase === 'check') drawTurnMeter(t);
   const bt = t - S.burst;
   if (bt >= 0 && bt < 0.5){ const e = easeOut(bt/0.5); cx2.strokeStyle = `rgba(120,220,140,${1-e})`; cx2.lineWidth = 4; cx2.beginPath(); cx2.arc(R.x, R.y, 30 + e*80, 0, 7); cx2.stroke(); }
+}
+// Going round: one bar, a mark for where you are, and a tick at each end once that side's picture is taken.
+function drawTurnMeter(t){
+  const cx = vw/2, y = vh*0.84, half = Math.min(vw*0.34, 160), phi = S.sidePhi || 0;
+  cx2.save(); cx2.lineCap = 'round';
+  for (const [w, c] of [[12, 'rgba(0,0,0,.4)'], [5, 'rgba(246,231,200,.55)']]){ cx2.strokeStyle = c; cx2.lineWidth = w; cx2.beginPath(); cx2.moveTo(cx - half, y); cx2.lineTo(cx + half, y); cx2.stroke(); }
+  for (const [id, sx] of [['left', -1], ['right', 1]]){
+    const x = cx + sx*half, done = S.dots[id] === 1, p = clamp((S.sideHold?.[id] || 0)/SIDE_HOLD, 0, 1);
+    cx2.fillStyle = done ? '#78dc8c' : 'rgba(0,0,0,.45)'; cx2.strokeStyle = done ? 'rgba(0,0,0,.5)' : 'rgba(246,231,200,.9)'; cx2.lineWidth = 3;
+    cx2.beginPath(); cx2.arc(x, y, 13, 0, 7); cx2.fill(); cx2.stroke();
+    if (done){ cx2.strokeStyle = '#123'; cx2.lineWidth = 2.6; cx2.beginPath(); cx2.moveTo(x - 6, y); cx2.lineTo(x - 1.5, y + 5); cx2.lineTo(x + 6.5, y - 4.5); cx2.stroke(); }
+    else if (p > 0){ cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 5; cx2.beginPath(); cx2.arc(x, y, 19, -Math.PI/2, -Math.PI/2 + p*Math.PI*2); cx2.stroke(); }
+  }
+  // where you are now: moving round to the left moves the mark towards the left end
+  const mx = clamp(cx - phi/SIDE*half, cx - half, cx + half);
+  cx2.fillStyle = S.ok ? '#78dc8c' : '#f6e7c8'; cx2.strokeStyle = 'rgba(0,0,0,.5)'; cx2.lineWidth = 3;
+  cx2.beginPath(); cx2.arc(mx, y, 8, 0, 7); cx2.stroke(); cx2.fill();
+  cx2.restore();
 }
 function sideRing(b){
   const R = RET(), r = b ? (b.x1 - b.x0)/2 : vw*0.15, rx = clamp(r*2.3, vw*0.3, vw*0.44), ry = rx*0.16;

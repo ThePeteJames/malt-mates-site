@@ -141,7 +141,7 @@
       const H = opts.maxH || 900;
       const front = fromImage(image, H, 0);
       views = [front];
-      for (const s of sides) { try { const v = fromImage(s.image, H * 1.1, s.angle); if (v.top >= 0) views.push(v); } catch {} }
+      for (const s of sides) { try { const v = fromImage(s.image, H * 1.1, s.angle); if (v.top >= 0) { refine(front, v); views.push(v); } } catch {} }
       const far = Math.max(0, ...views.map((v) => Math.abs(v.angle)));
       LIM = opts.limit ?? (far ? far + 0.12 : 0.45);
       canvas.width = front.w; canvas.height = front.h; out = ctx.createImageData(front.w, front.h);
@@ -186,6 +186,33 @@
     };
   }
 
+  // A small grey strip across the bottle at a height (share of its height), the bottle's width across.
+  function stripOf(v, rel, gw = 48, gh = 32) {
+    const g = new Float32Array(gw * gh), H = v.bot - v.top, half = H * 0.07;
+    for (let j = 0; j < gh; j++) {
+      const y = Math.round(v.top + rel * H - half + (j + 0.5) / gh * 2 * half);
+      if (y < 0 || y >= v.h || !(v.r[y] > 0)) return null;
+      for (let i = 0; i < gw; i++) {
+        const x = Math.max(0, Math.min(v.w - 1, Math.round(v.c[y] + ((i + 0.5) / gw * 2 - 1) * v.r[y])));
+        const p = (y * v.w + x) * 4; g[j * gw + i] = v.data[p] * 0.3 + v.data[p + 1] * 0.59 + v.data[p + 2] * 0.11;
+      }
+    }
+    return { g, gw, gh };
+  }
+  // The scan's guess at how far round a side photo was taken, checked against the label itself.
+  function refine(front, v) {
+    // the band with the most going on (usually the label) says it best
+    let best = null, bestSd = 12;
+    for (const rel of [0.4, 0.5, 0.6, 0.7, 0.8]) {
+      const a = stripOf(front, rel), b = stripOf(v, rel); if (!a || !b) continue;
+      let m = 0, q = 0; for (const x of a.g) { m += x; q += x * x; } m /= a.g.length;
+      const sd = Math.sqrt(Math.max(0, q / a.g.length - m * m));
+      if (sd > bestSd) { bestSd = sd; best = estimate(a, b, 0.9, 0.02); }
+    }
+    if (best && best.score > 0.5 && Math.abs(best.phi) > 0.12 && (!v.angle || Math.sign(best.phi) === Math.sign(v.angle))) v.angle = best.phi;
+    return v.angle;
+  }
+
   // Scanning: how far round from the straight-on photo is the camera now? Compares a small grey strip of the
   // label in the view with the straight-on strip turned by each angle, and keeps the best match.
   // ref, cur: { g: Float32Array (gw x gh grey, the bottle's width across), gw, gh }. Returns { phi, score }.
@@ -211,5 +238,5 @@
     return best;
   }
 
-  root.MMTurn = { prepare, render, attach, estimate };
+  root.MMTurn = { prepare, render, attach, estimate, refine };
 })(typeof window !== 'undefined' ? window : globalThis);
