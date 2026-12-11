@@ -1209,6 +1209,7 @@
     const out = [], stamp = new Date(b.createdAt || Date.now()).toISOString().slice(0, 16).replace(/[:T]/g, "-");
     const add = (blob, name) => { if (blob && blob.size) out.push(new File([blob], `maltmates-${stamp}-${name}.${/png/.test(blob.type) ? "png" : "jpg"}`, { type: blob.type || "image/jpeg" })); };
     add(b.src, "bottle"); add(b.label, "label"); add(b.cut, "cutout");
+    for (const sd of b.sides || []) add(sd.src, sd.angle > 0 ? "from-left" : "from-right");
     return out;
   }
   function showShare(b) {
@@ -1225,14 +1226,27 @@
   const dImg = $("#detail-img"), dCan = $("#detail-turn"), dBtn = $("#detail-open");
   const turnOK = !!window.MMTurn && !!document.createElement("canvas").getContext;
   const showTurn = (can, btn) => (phi) => { const on = Math.abs(phi) > 0.003; can.classList.toggle("on", on); btn?.classList.toggle("turned", on); };
-  const dTurn = turnOK ? MMTurn.attach(dCan, { maxH: 760, limit: 0.6, onAngle: showTurn(dCan, dBtn) }) : null;
+  const dTurn = turnOK ? MMTurn.attach(dCan, { maxH: 760, onAngle: showTurn(dCan, dBtn) }) : null;
   function placeOver(can, img) { can.style.left = img.offsetLeft + "px"; can.style.top = img.offsetTop + "px"; can.style.width = img.offsetWidth + "px"; can.style.height = img.offsetHeight + "px"; }
+  // the side pictures the scan took, cut out (older bottles have none: the turn then uses the front alone)
+  let sideUrls = [], openSides = [];
+  function loadSides(b) {
+    sideUrls.forEach((u) => URL.revokeObjectURL(u)); sideUrls = []; openSides = [];
+    const list = ((b && b.sides) || []).filter((sd) => sd && sd.cut && typeof sd.angle === "number");
+    return Promise.all(list.map((sd) => new Promise((res) => {
+      const url = URL.createObjectURL(sd.cut); sideUrls.push(url);
+      const im = new Image(); im.onload = () => res({ image: im, angle: sd.angle }); im.onerror = () => res(null); im.src = url;
+    }))).then((a) => (openSides = a.filter(Boolean)));
+  }
   function loadDetailTurn() {
     if (!dTurn) return;
     dTurn.reset(true); dCan.classList.remove("on"); dBtn.classList.remove("turned");
-    const go = () => {
+    const rec = books[openIdx], sidesP = loadSides(rec);
+    const go = async () => {
       if (openIdx < 0 || !dImg.naturalWidth) return;
-      try { if (!dTurn.load(dImg)) return; } catch { return; }
+      const sides = await sidesP;
+      if (books[openIdx] !== rec && books[openIdx]?.id !== rec?.id) return;
+      try { if (!dTurn.load(dImg, sides)) return; } catch { return; }
       requestAnimationFrame(() => placeOver(dCan, dImg));
       // show the turn on its own the first few times, so it's plain it can be done
       const n = +(localStorage.getItem("mm-turn-shown") || 0);
@@ -1269,7 +1283,7 @@
   const view = $("#bottleview"), stage = $("#view-stage"), vimg = $("#view-img");
   const Z = { s: 1, x: 0, y: 0, showing: "bottle", ptrs: new Map(), pinch: null, pan: null, tap: null, lastTap: 0, tapTimer: 0 };
   const vCan = $("#view-turn");
-  const vTurn = turnOK ? MMTurn.attach(vCan, { maxH: 1100, limit: 0.6, onAngle: showTurn(vCan, stage) }) : null;
+  const vTurn = turnOK ? MMTurn.attach(vCan, { maxH: 1250, onAngle: showTurn(vCan, stage) }) : null;
   function applyZ(anim) {
     view.classList.toggle("anim", !!anim);
     vimg.style.transform = `translate(${Z.x}px, ${Z.y}px) scale(${Z.s})`;
@@ -1297,7 +1311,7 @@
     $("#view-tip").textContent = which === "label" ? "Pinch or double-tap to zoom"
       : (vTurn ? "Drag sideways to turn it · " : "") + (labelUrl ? "tap the label to read it · pinch to zoom" : "pinch to zoom");
     if (vTurn) { vTurn.reset(true); vCan.classList.remove("on"); }
-    const ready = () => { resetZ(); if (vTurn && which === "bottle") { try { vTurn.load(vimg); } catch {} placeOver(vCan, vimg); } };
+    const ready = () => { resetZ(); if (vTurn && which === "bottle") { try { vTurn.load(vimg, openSides); } catch {} placeOver(vCan, vimg); } };
     resetZ(); vimg.onload = ready;
     if (vimg.complete && vimg.naturalWidth) ready();
   }
@@ -1326,7 +1340,7 @@
       if (vTurn && Z.showing === "bottle" && Z.s <= 1.05) vTurn.start(e.clientX, e.clientY);
     }
     if (Z.ptrs.size === 2) {
-      if (vTurn) { vTurn.cancel(); vTurn.reset(true); }   // zooming shows the sharp photo, front on
+      if (vTurn) vTurn.cancel();   // zooming keeps the angle you turned to: the side pictures are as sharp as the front
       const [p, q] = [...Z.ptrs.values()];
       Z.pinch = { d: Math.hypot(p.x - q.x, p.y - q.y) || 1, s: Z.s }; Z.tap = null; Z.pan = null;
     }
@@ -1357,7 +1371,7 @@
       const t = performance.now();
       if (t - Z.lastTap < 300) {      // double tap: zoom in on that spot, or back out
         clearTimeout(Z.tapTimer); Z.lastTap = 0;
-        if (Z.s > 1.05) { Z.s = 1; Z.x = 0; Z.y = 0; applyZ(true); } else { vTurn?.reset(true); zoomAt(e.clientX, e.clientY, 3, true); }
+        if (Z.s > 1.05) { Z.s = 1; Z.x = 0; Z.y = 0; applyZ(true); } else zoomAt(e.clientX, e.clientY, 3, true);
         return;
       }
       Z.lastTap = t;

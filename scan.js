@@ -397,7 +397,7 @@ function newGeom(found){
 function resetScan(){
   S = { phase:'search', t0: now(), G:null, lock:0, targets:[], next:0, fill:0, fillShown:0, rotPh:0,
         steadyFor:0, movedSince:0, doneAt:0, sweep:0, glareHint:0, blurHint:0, track:{x:0,y:0}, shown:{x:0,y:0},
-        hold:0, cand:null, candSc:0, sc:0, sMax:0, whole:null, label:null, verify:null, tight:0, tightBot:0, retake:'', ok:false, steadyOk:false, sharpOk:false, lostFor:0, burst:-9,
+        hold:0, cand:null, candSc:0, sc:0, sMax:0, whole:null, label:null, sides:[], verify:null, tight:0, tightBot:0, retake:'', ok:false, steadyOk:false, sharpOk:false, lostFor:0, burst:-9,
         bubbles: Array.from({length: reduced?12:34}, ()=>({ x:rand(-1,1), y:Math.random(), s:rand(.4,1), w:rand(0,6.28) })),
         pour: [], comet: [] };
   gPrev = null; bot.conf = 0; bot.cx = 0; bot.W = 0; det.box = null; det.at = 0; det.alt = null;
@@ -561,7 +561,7 @@ function grabShot(kind){
   if (kind === 'label'){ const m = vw*0.03; r = { x: b.x0 - m, y: R.y - vh*0.34, w: b.x1 - b.x0 + 2*m, h: vh*0.68 }; }
   else { const half = Math.max((b.x1 - b.x0)*0.8, vw*0.2); r = { x: (b.x0+b.x1)/2 - half, y: 0, w: half*2, h: vh }; }
   r.x = clamp(r.x, 0, vw - 10); r.w = Math.min(r.w, vw - r.x); r.y = clamp(r.y, 0, vh - 10); r.h = Math.min(r.h, vh - r.y);
-  const c = grabView(r, kind === 'whole' ? 2200 : 3000);
+  const c = grabView(r, kind === 'whole' ? 2800 : 3000);
   return { c, r, kp: { x: clamp((R.x - r.x)/r.w, .05, .95), y: clamp((R.y - r.y)/r.h, .05, .95) } };
 }
 
@@ -578,9 +578,72 @@ function verifyWhole(shot){
   }).catch(err => { if (S.verify === v){ v.state = 'error'; v.err = String(err && err.message || err); } });
 }
 
+// If the cut-out check found the cap or base cut off, only the step back needs doing again, a little further.
+function retakeIfBad(){
+  const v = S.verify;
+  if (!v || v.state !== 'bad') return false;
+  if (v.why === 'base') S.tightBot = (S.tightBot||0) + 1; else S.tight = (S.tight||0) + 1;
+  S.retake = v.why;   // no new words: it just asks for a little more pulling back
+  S.whole = null; S.sides = []; S.verify = null; buzz([30,60,30]); startStep('back');
+  return true;
+}
+
+/* ---------- the two side pictures ----------
+   3 "Move round to the left", 4 "Now round to the right": keeping the bottle in the middle, the phone goes a
+   little way round it each side, and a picture is taken by itself at about 25 degrees. These are what the
+   bottle page shows when you turn the bottle, and they see the label's edges (the strength, the size).
+   How far round you are is measured from the label: a small grey strip across it is compared with the
+   straight-on picture turned by each angle (see MMTurn.estimate). */
+const SIDE = 0.42, SIDE_MAX = 0.85, SIDE_WAIT = 7, SIDE_HOLD = 0.25;
+const GW = 48, GH = 32, bcv = document.createElement('canvas'), bctx = bcv.getContext('2d', { willReadFrequently:true });
+bcv.width = GW; bcv.height = GH;
+function strip(draw, box, rel){
+  const bw = box.x1 - box.x0, bh = box.y1 - box.y0, yc = box.y0 + rel*bh, hh = Math.max(8, bh*0.11);
+  const sx = GW/bw, sy = GH/(2*hh);
+  bctx.setTransform(1,0,0,1,0,0); bctx.fillStyle = '#000'; bctx.fillRect(0,0,GW,GH);
+  bctx.setTransform(sx,0,0,sy,-box.x0*sx,-(yc-hh)*sy); draw(bctx); bctx.setTransform(1,0,0,1,0,0);
+  const d = bctx.getImageData(0,0,GW,GH).data, g = new Float32Array(GW*GH);
+  for (let i=0,j=0;i<g.length;i++,j+=4) g[i] = d[j]*0.3 + d[j+1]*0.59 + d[j+2]*0.11;
+  return { g, gw: GW, gh: GH };
+}
+// the straight-on strip, from the whole-bottle picture just taken
+function sideRef(w){
+  w.ref = null; const b = w.box; if (!b || mode==='demo' || !window.MMTurn) return;
+  w.rel = clamp((RET().y - b.y0)/(b.y1 - b.y0), 0.3, 0.8);
+  try { w.ref = strip(ctx => ctx.drawImage(w.c, w.r.x, w.r.y, w.r.w, w.r.h), b, w.rel); } catch { w.ref = null; }
+}
+function startSide(dir){ startStep('side'); S.sideDir = dir; S.sidePhi = 0; S.sideScore = 0; S.lastEst = 0; }
+// Returns a picture once it has one, 'skip' if this side can't be measured, or null while still moving.
+function stepSide(t, dt){
+  const R = RET(), b = det.box, want = S.sideDir, w = S.whole;
+  if (mode==='demo'){ S.sidePhi = want*Math.min(0.55, (t - S.t0)*0.5); S.sideScore = 1; }
+  else if (!w || !w.ref || det.off) return 'skip';
+  else if (b && t - S.lastEst > 0.1){
+    S.lastEst = t;
+    const [sw,sh] = srcDims();
+    if (sw){
+      const e = MMTurn.estimate(w.ref, strip(ctx => drawCover(ctx, video, sw, sh, vw, vh, mode==='camera'?rot:0), b, w.rel), SIDE_MAX, 0.035);
+      S.sideScore = e.score;
+      if (e.score > 0.45) S.sidePhi = lerp(S.sidePhi, e.phi, 0.6);
+    }
+  }
+  const inside = mode==='demo' || (b && b.x0 > vw*0.01 && b.x1 < vw*0.99 && b.y0 > vh*0.01 && b.y1 < vh*0.99);
+  const reached = S.sidePhi*want >= SIDE && S.sidePhi*want <= SIDE_MAX && inside && S.sideScore > 0.45;
+  S.ok = reached;
+  if (reached){
+    S.hold += dt;
+    if (t - S.lastSharp > 0.08){ S.lastSharp = t; S.sc = sharpNative(R.x, R.y); S.sMax = Math.max(S.sMax, S.sc); }
+    if ((!S.cand || S.sc > S.candSc*1.02) && t - S.lastGrab > 0.12){ S.cand = grabShot('whole'); S.cand.angle = S.sidePhi; S.candSc = S.sc; S.lastGrab = t; }
+  } else S.hold = Math.max(0, S.hold - dt);
+  hint(reached ? 'Hold still' : want > 0 ? 'Move round to the left' : 'Now round to the right');
+  if (S.hold >= SIDE_HOLD && S.cand) return S.cand;
+  if (t - S.t0 > SIDE_WAIT) return S.cand || 'skip';
+  return null;
+}
+
 function step(t, dt){
   if (mode==='demo') demoDrive(t, dt); else analyse(t);
-  if (S.phase === 'label' || S.phase === 'back' || S.phase === 'next') detectTick(t);
+  if (S.phase === 'label' || S.phase === 'back' || S.phase === 'side' || S.phase === 'next') detectTick(t);
   S.rotPh += dt * (reduced ? 0 : 0.35);
 
   if (S.phase === 'search'){ startStep('label'); }
@@ -588,18 +651,28 @@ function step(t, dt){
     if (stepAim(t, dt, 'label')){ S.label = S.cand; clink(false); buzz(10); S.burst = t; startStep('back'); }
   }
   else if (S.phase === 'back'){
-    if (stepAim(t, dt, 'whole')){ S.whole = S.cand; clink(false); buzz(10); S.burst = t; verifyWhole(S.whole); S.retake = ''; S.phase = 'check'; S.t0 = t; }
+    if (stepAim(t, dt, 'whole')){
+      S.whole = S.cand; S.whole.box = det.box ? { ...det.box } : null; sideRef(S.whole);
+      clink(false); buzz(10); S.burst = t; verifyWhole(S.whole); S.retake = ''; S.sides = [];
+      // the cut-out check runs while you move round the bottle
+      startSide(+1);
+    }
+  }
+  else if (S.phase === 'side'){
+    if (retakeIfBad()) {}
+    else {
+      const r = stepSide(t, dt);
+      if (r){
+        if (r !== 'skip'){ S.sides.push(r); clink(false); buzz(10); S.burst = t; }
+        if (S.sideDir > 0) startSide(-1); else { S.phase = 'check'; S.t0 = t; }
+      }
+    }
   }
   else if (S.phase === 'check'){
     const v = S.verify || { state:'skip' };
     hint('Checking');
-    if (v.state === 'ok' || v.state === 'skip' || v.state === 'error' || t - v.t > 12){ S.phase = 'done'; S.t0 = t; S.doneAt = t; }
-    else if (v.state === 'bad'){
-      // only the step back needs doing again, a little further
-      if (v.why === 'base') S.tightBot = (S.tightBot||0) + 1; else S.tight = (S.tight||0) + 1;
-      S.retake = v.why;   // no new words: it just asks for a little more pulling back
-      S.whole = null; buzz([30,60,30]); startStep('back');
-    }
+    if (retakeIfBad()) {}
+    else if (v.state === 'ok' || v.state === 'skip' || v.state === 'error' || t - v.t > 12){ S.phase = 'done'; S.t0 = t; S.doneAt = t; }
   }
   else if (S.phase === 'done'){
     hint('Got it');
@@ -804,15 +877,29 @@ function drawCues(t){
     }
     cx2.globalAlpha = 1;
   }
+  if (S.phase === 'side'){
+    // an arc round the bottle's foot, from the front towards the side to go to, filling as you go round
+    const want = S.sideDir, rx = Math.min(vw*0.36, b ? (b.x1 - b.x0)*0.9 : vw*0.3), ry = rx*0.28, cy = R.y + Math.min(vh*0.3, rx*1.1);
+    const f = clamp(S.sidePhi*want/SIDE, 0, 1), a0 = Math.PI/2, a1 = a0 + want*1.25;   // screen left is +angle here
+    const pt = (a) => [R.x + Math.cos(a)*rx, cy + Math.sin(a)*ry];
+    cx2.lineCap = 'round';
+    for (const [lw, c] of [[10, 'rgba(0,0,0,.4)'], [5, 'rgba(246,231,200,.5)']]){ cx2.strokeStyle = c; cx2.lineWidth = lw; cx2.beginPath(); cx2.ellipse(R.x, cy, rx, ry, 0, Math.min(a0,a1), Math.max(a0,a1)); cx2.stroke(); }
+    if (f > 0){ cx2.strokeStyle = ok ? '#78dc8c' : '#e8a33d'; cx2.lineWidth = 6; const af = a0 + want*1.25*f; cx2.beginPath(); cx2.ellipse(R.x, cy, rx, ry, 0, Math.min(a0,af), Math.max(a0,af)); cx2.stroke(); }
+    // the arrowhead at the far end, nudging that way
+    const p = reduced ? 0 : Math.sin(t*4)*0.04, [hx, hy] = pt(a1 + want*p), [qx, qy] = pt(a1 - want*0.12);
+    const ux = hx - qx, uy = hy - qy, ul = Math.hypot(ux, uy) || 1, nx = -uy/ul, ny = ux/ul;
+    cx2.fillStyle = ok ? '#78dc8c' : '#e8a33d'; cx2.strokeStyle = 'rgba(0,0,0,.45)'; cx2.lineWidth = 3;
+    cx2.beginPath(); cx2.moveTo(hx + ux/ul*14, hy + uy/ul*14); cx2.lineTo(hx + nx*12, hy + ny*12); cx2.lineTo(hx - nx*12, hy - ny*12); cx2.closePath(); cx2.stroke(); cx2.fill();
+  }
   const bt = t - S.burst;
   if (bt >= 0 && bt < 0.5){ const e = easeOut(bt/0.5); cx2.strokeStyle = `rgba(120,220,140,${1-e})`; cx2.lineWidth = 4; cx2.beginPath(); cx2.arc(R.x, R.y, 30 + e*80, 0, 7); cx2.stroke(); }
 }
 // The crosshair: fixed in the middle of the screen. Green when it's on the dot at the right distance;
 // the ring fills while you hold, and spins while the pictures are checked.
 function drawCrosshair(t){
-  const R = RET(), aiming = S.phase === 'back' || S.phase === 'label';
+  const R = RET(), aiming = S.phase === 'back' || S.phase === 'label' || S.phase === 'side';
   const on = aiming && S.ok, col = on ? '#78dc8c' : 'rgba(246,231,200,.95)';
-  const f = aiming ? clamp(S.hold/HOLD, 0, 1) : 0;
+  const f = aiming ? clamp(S.hold/(S.phase === 'side' ? SIDE_HOLD : HOLD), 0, 1) : 0;
   for (const [w, c] of [[8, 'rgba(0,0,0,.45)'], [3.5, col]]){
     cx2.strokeStyle = c; cx2.lineWidth = w; cx2.lineCap = 'round';
     cx2.beginPath(); cx2.arc(R.x, R.y, 30, 0, 7); cx2.stroke();
@@ -847,7 +934,7 @@ function capture(){
   img.style.opacity = 0; shelfEl.insertBefore(img, shelfEl.firstChild);
   shelf.push(url); sessionCount++;
   countEl.textContent = sessionCount + ' scanned · Done';
-  if (mode !== 'demo'){ const job = saveBottle(w, lab, S.verify, thumb); window.MMStore?.track?.(job); }
+  if (mode !== 'demo'){ const job = saveBottle(w, lab, S.verify, thumb, (S.sides || []).slice()); window.MMStore?.track?.(job); }
   fly.style.transformOrigin = '0 0';
   requestAnimationFrame(()=>{
     const ir = img.getBoundingClientRect(), sc = 70/r.h;
@@ -872,6 +959,7 @@ function drawDebug(t){
     `seen ${d ? `x ${f2(d.x0/vw)}-${f2(d.x1/vw)} y ${f2(d.y0/vh)}-${f2(d.y1/vh)}` : 'nothing'}  ${det.off?'model off':Math.round(det.ms)+'ms'}  placed ${S.ok?'yes':'no'}`,
     `still ${S.steadyOk?'ok':'no'} (move ${f1(vis.moving)} diff ${f1(vis.diff)})  sharp ${f2(S.sc)}/${f2(S.sMax)} ${S.sharpOk?'ok':'no'}`,
     `camera ${sw}x${sh}  x${f1(nativeScale())}  pitch ${f1(pitch())}  roll ${f1(roll())}`,
+    `side ${S.sideDir||'–'} turn ${f2(S.sidePhi)} match ${f2(S.sideScore)} sides ${(S.sides||[]).map(x=>f2(x.angle)).join(',')||'–'}`,
     `whole ${S.whole ? S.whole.c.width+'x'+S.whole.c.height : '–'}  label ${S.label ? S.label.c.width+'x'+S.label.c.height : '–'}`,
     `check ${v ? v.state : '–'} ${v && v.why || ''}${v && v.err ? ' '+v.err.slice(0,30) : ''}${b ? ` top ${f2(b.top)} base ${f2(b.bot)}` : ''}`
   ];
@@ -897,7 +985,7 @@ function frame(){
     // soft vignette so the light reads on a bright picture
     const vg = cx2.createRadialGradient(vw/2, vh*0.47, Math.min(vw,vh)*0.25, vw/2, vh*0.47, Math.max(vw,vh)*0.75);
     vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,.55)'); cx2.fillStyle = vg; cx2.fillRect(0,0,vw,vh);
-    if (S.phase === 'label' || S.phase === 'back' || S.phase === 'check') drawCues(t);
+    if (S.phase === 'label' || S.phase === 'back' || S.phase === 'side' || S.phase === 'check') drawCues(t);
     if (S.phase === 'done'){ const bt = t - S.burst; if (bt >= 0 && bt < 0.5){ const R = RET(), e = easeOut(bt/0.5); cx2.strokeStyle = `rgba(120,220,140,${1-e})`; cx2.lineWidth = 4; cx2.beginPath(); cx2.arc(R.x, R.y, 30 + e*80, 0, 7); cx2.stroke(); } }
     if (S.phase !== 'done' && S.phase !== 'next') drawCrosshair(t);
     if (debugOn) drawDebug(t);
@@ -943,7 +1031,7 @@ document.addEventListener('visibilitychange', () => {
 
 /* ---------- saving a scan to the shelf ---------- */
 // whole: the full-height picture of the bottle; label: the close-up; v: the cut-out check made during the scan.
-async function saveBottle(whole, label, v, thumb){
+async function saveBottle(whole, label, v, thumb, sides = []){
   try {
     const rec = { id: 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2,6),
                   createdAt: Date.now(), source: mode, shape: 'classic', kp: whole.kp, pitch: pitch(), views: [],
@@ -951,6 +1039,8 @@ async function saveBottle(whole, label, v, thumb){
     rec.src = await toJpeg(whole.c, 0.92);
     rec.photo = await toJpeg(thumb, 0.85);
     if (label) rec.label = await toJpeg(label.c, 0.93);
+    // the pictures from each side: cut out later, on the shelf
+    if (sides.length) rec.sides = await Promise.all(sides.map(async (sd) => ({ src: await toJpeg(sd.c, 0.92), kp: sd.kp, angle: +sd.angle.toFixed(3) })));
     if (v && v.res){ Object.assign(rec, { cut: v.res.cut, ar: v.res.ar, cutV: v.res.cutV, cutAngle: v.res.cutAngle, box: v.res.box }); }
     else {
       // not cut out yet: the shelf shows the plain picture until the cut-out runs

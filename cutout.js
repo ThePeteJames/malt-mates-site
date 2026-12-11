@@ -94,24 +94,49 @@
     return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("couldn't save the picture"))), "image/png"));
   }
 
-  async function cutOne(rec) {
-    const job = await jobFor(rec);
-    job.maxH = 1600;
-    let out;
-    try {
-      out = await inWorker(job);
-    } catch (e1) {
-      try { out = await onPage(job); } catch (e2) {
+  async function runJob(job) {
+    try { return await inWorker(job); }
+    catch (e1) {
+      try { return await onPage(job); } catch (e2) {
         throw new Error(e2.message === e1.message || e1.message === "no helper" ? e2.message : `${e1.message}; ${e2.message}`);
       }
     }
-    // if the second model couldn't be fetched (offline), keep this cut but try again another time
-    const full = out.crown !== "failed";
-    return { cut: await toPng(out), ar: out.w / out.h, cutV: full ? VERSION : VERSION - 0.5, cutAngle: out.angle, cutErr: "",
-             ...(full ? {} : { cutTries: (rec.cutTries || 0) + 1 }) };
+  }
+  const frontNeeds = (r) => (r.cutV || 0) < VERSION && (r.cutTries || 0) < MAX_TRIES && (r.src || r.cut);
+  const sideNeeds = (sd) => sd && sd.src && (sd.cutV || 0) < VERSION && (sd.tries || 0) < MAX_TRIES;
+
+  async function cutOne(rec) {
+    const patch = {};
+    if (frontNeeds(rec)) {
+      try {
+        const job = await jobFor(rec);
+        job.maxH = 1600;
+        const out = await runJob(job);
+        // if the second model couldn't be fetched (offline), keep this cut but try again another time
+        const full = out.crown !== "failed";
+        Object.assign(patch, { cut: await toPng(out), ar: out.w / out.h, cutV: full ? VERSION : VERSION - 0.5, cutAngle: out.angle, cutErr: "" },
+          full ? {} : { cutTries: (rec.cutTries || 0) + 1 });
+      } catch (e) { Object.assign(patch, { cutErr: String(e && e.message || e), cutTries: (rec.cutTries || 0) + 1 }); }
+    }
+    // the pictures from each side, cut out the same way
+    if ((rec.sides || []).some(sideNeeds)) {
+      patch.sides = [];
+      for (const sd of rec.sides) {
+        if (!sideNeeds(sd)) { patch.sides.push(sd); continue; }
+        try {
+          const img = await decode(sd.src), w = img.width, h = img.height;
+          const c = document.createElement("canvas"); c.width = w; c.height = h;
+          const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(img, 0, 0); img.close?.();
+          const out = await runJob({ rgba: g.getImageData(0, 0, w, h).data, w, h, kp: sd.kp || { x: 0.5, y: 0.55 }, alpha: null, maxH: 1600 });
+          const full = out.crown !== "failed";
+          patch.sides.push({ ...sd, cut: await toPng(out), cutV: full ? VERSION : VERSION - 0.5, ...(full ? {} : { tries: (sd.tries || 0) + 1 }) });
+        } catch (e) { patch.sides.push({ ...sd, tries: (sd.tries || 0) + 1, err: String(e && e.message || e) }); }
+      }
+    }
+    return patch;
   }
 
-  const needs = (r) => (r.cutV || 0) < VERSION && (r.cutTries || 0) < MAX_TRIES && (r.src || r.cut);
+  const needs = (r) => frontNeeds(r) || (r.sides || []).some(sideNeeds);
 
   async function run(onDone) {
     if (!window.MMStore) return;
@@ -126,6 +151,7 @@
           let patch;
           try { patch = await cutOne(r); }
           catch (e) { patch = { cutErr: String(e && e.message || e), cutTries: (r.cutTries || 0) + 1 }; }
+          if (!Object.keys(patch).length) continue;
           await MMStore.update(r.id, patch).catch(() => {});
           try { onDone?.(Object.assign(r, patch)); } catch {}
         }
