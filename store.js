@@ -43,6 +43,8 @@
         return null;
       });
     },
+    // A scan being got ready to save counts as pending too, so Done waits for it.
+    track(job) { const p = Promise.resolve(job).catch(() => {}).finally(() => pending.delete(p)); pending.add(p); return job; },
     // Wait for scans that are still being saved (Done can be pressed right after a capture).
     idle() { return Promise.allSettled([...pending]); }
   };
