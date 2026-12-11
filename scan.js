@@ -105,6 +105,9 @@ async function startCamera(){
       const long = Math.max(st.width||0, st.height||0), capLong = cap && cap.width && cap.height ? Math.max(cap.width.max||0, cap.height.max||0) : 0;
       if (capLong > long && long < 1920) await tr.applyConstraints({ width:{ideal: Math.min(3840, cap.width.max)}, height:{ideal: Math.min(3840, cap.height.max)} });
     } catch(e){}
+    // keep refocusing as the phone moves closer and further (where the browser lets a page ask)
+    try { const tr = stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {};
+      if (cap.focusMode && cap.focusMode.includes('continuous')) await tr.applyConstraints({ advanced:[{ focusMode:'continuous' }] }); } catch(e){}
   }
   video = document.createElement('video');
   video.setAttribute('playsinline',''); video.muted = true; video.autoplay = true;
@@ -434,7 +437,7 @@ function analyse(t){
    Where the bottle is comes from the cut-out model itself, a few times a second, looking at the spot under
    the crosshair: busy kitchens and door frames don't fool it. */
 const HOLD = 0.45;                 // seconds of steady, sharp aiming that a picture needs
-const CLOSE = 0.62;                // the label step wants the bottle at least this share of the view's width
+const CLOSE = 0.55;                // the label step wants the bottle at least this share of the view's width
 
 // Sharpness at the camera's own resolution: a small patch under the crosshair, scored by how much fine
 // detail it has compared with its contrast. Only compared within one step, so any label works.
@@ -488,7 +491,7 @@ function detectTick(t){
     .finally(() => { det.busy = false; det.at = now(); });
 }
 // The demo's pretend bottle: close up first, then further away as you "pull back".
-function demoZoom(t){ return !S ? 1 : S.phase === 'label' ? 2.2 : S.phase === 'back' ? Math.max(1, 2.2 - (t - S.t0)*0.9) : 1; }
+function demoZoom(t){ const zl = clamp(0.72*vw/(2*demoGeom().W), 1, 3); return !S ? 1 : S.phase === 'label' ? zl : S.phase === 'back' ? Math.max(0.75, zl - (t - S.t0)*0.6) : 0.75; }
 function demoBox(t){
   if (Math.abs(cam.x) > vw*0.2) return null;
   const G = demoGeom(), z = demoZoom(t);
@@ -507,16 +510,29 @@ function placeCheck(kind){
     return kind === 'label' ? [true, 'Hold still'] : [now() - S.t0 > 1.8, 'Pull back slowly'];
   }
   if (!b) return [false, kind === 'label' ? 'Aim at the label' : 'Keep it in the middle'];
+  // the phone upright and level, so the label's lines come out straight (only when the phone says how it's held)
+  const pt = pitch(), rl = roll();
+  const tipped = pt != null && Math.abs(pt) > 14 ? 'Hold the phone upright' : rl != null && rl > 8 ? 'Hold the phone straight' : '';
   const w = (b.x1 - b.x0)/vw;
-  if (kind === 'label') return w >= CLOSE || (b.x0 < vw*0.02 && b.x1 > vw*0.98) ? [true, 'Hold still'] : [false, 'Closer'];
+  if (kind === 'label'){
+    // close, but with both sides of the bottle in view, so the label's edges are in the picture
+    const edges = b.x0 > vw*0.03 && b.x1 < vw*0.97;
+    if (!edges && w > 0.8) return [false, 'Back a little'];
+    if (w < CLOSE) return [false, 'Closer'];
+    if (tipped) return [false, tipped];
+    return [edges, edges ? 'Hold still' : 'Back a little'];
+  }
   // whole bottle: inside the view with a margin. If the outline looks short for a bottle, the model
   // probably missed a dark neck, so leave room above it for the neck and cap.
-  const hgt = b.y1 - b.y0, tall = hgt/(b.x1 - b.x0) >= 2.2;
-  const roomTop = Math.max(vh*0.03, (tall ? 0.04 : 0.22)*hgt + (S.tight||0)*0.1*hgt), roomBot = vh*0.03 + (S.tightBot||0)*hgt*0.08;
+  // If the outline is short for a bottle, the model probably missed a dark neck and cap, so leave room
+  // above the shoulders for them (most necks and caps stand about 0.6 to 1 times the body's width).
+  const hgt = b.y1 - b.y0, bw = b.x1 - b.x0, tall = hgt/bw >= 2.6;
+  const roomTop = Math.max(vh*0.03, tall ? 0.04*hgt : 0.6*bw) + (S.tight||0)*0.1*hgt, roomBot = vh*0.03 + (S.tightBot||0)*hgt*0.08;
   const inside = b.x0 > vw*0.02 && b.x1 < vw*0.98 && b.y0 > roomTop && b.y1 < vh - roomBot;
   // a whole bottle is clearly taller than it is wide; if the model keeps seeing only part of it,
   // after a while go by the cut-out check instead
   const shaped = hgt >= 1.6*(b.x1 - b.x0) || (now() - S.t0 > 6 && w < 0.5);
+  if (inside && shaped && tipped) return [false, tipped];
   return [inside && shaped, inside && shaped ? 'Hold still' : 'Pull back slowly'];
 }
 // One step: wait until the bottle is placed, still and sharp, keeping the sharpest moment.
@@ -529,7 +545,7 @@ function stepAim(t, dt, kind){
     S.lastSharp = t; S.sc = sharpNative(R.x, R.y);
     S.sMax = Math.max(S.sMax*Math.pow(0.97, t - (S.sMaxT||t)), S.sc); S.sMaxT = t;
   }
-  S.sharpOk = S.sc > 0 && S.sc >= S.sMax*0.85;
+  S.sharpOk = S.sc > 0 && S.sc >= S.sMax*(kind === 'label' ? 0.9 : 0.85);
   const good = placed && S.steadyOk && S.sharpOk;
   if (good){
     S.hold += dt;
@@ -539,7 +555,7 @@ function stepAim(t, dt, kind){
   if (placed && !S.steadyOk) h = 'Hold still';
   if (S.retake && t - S.t0 < 1.8) h = S.retake;
   hint(h);
-  return S.hold >= HOLD && S.cand;
+  return S.hold >= (kind === 'label' ? HOLD*1.4 : HOLD) && S.cand;
 }
 
 // A picture straight from the camera at its full resolution: for the label, a crop round it; for the
@@ -547,7 +563,7 @@ function stepAim(t, dt, kind){
 function grabShot(kind){
   const R = RET(), b = det.box || { x0: vw*0.3, x1: vw*0.7, y0: vh*0.15, y1: vh*0.85 };
   let r;
-  if (kind === 'label'){ const half = Math.min(vw/2, (b.x1 - b.x0)*0.56); r = { x: (b.x0+b.x1)/2 - half, y: R.y - vh*0.32, w: half*2, h: vh*0.64 }; }
+  if (kind === 'label'){ const m = vw*0.03; r = { x: b.x0 - m, y: R.y - vh*0.34, w: b.x1 - b.x0 + 2*m, h: vh*0.68 }; }
   else { const half = Math.max((b.x1 - b.x0)*0.8, vw*0.2); r = { x: (b.x0+b.x1)/2 - half, y: 0, w: half*2, h: vh }; }
   r.x = clamp(r.x, 0, vw - 10); r.w = Math.min(r.w, vw - r.x); r.y = clamp(r.y, 0, vh - 10); r.h = Math.min(r.h, vh - r.y);
   const c = grabView(r, kind === 'whole' ? 2200 : 3000);

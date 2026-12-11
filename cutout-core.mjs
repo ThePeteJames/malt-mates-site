@@ -116,10 +116,11 @@ export function finish({ rgba, w, h, mask, mw, mh, kp = { x: 0.5, y: 0.55 }, alp
   const box = { top: top / h, bot: (bot + 1) / h, left: lft / w, right: (rgt + 1) / w, area: m00 / (w * h) };
   const cx = m10 / m00, cy = m01 / m00;
   let ly = 0, lx = 0, lyy = 0, lxy = 0, k = 0;
-  for (let y = Math.round(top + (bot - top) * 0.4); y <= Math.round(top + (bot - top) * 0.92); y++) {
+  // the whole height, neck included: the longer the line, the surer the angle
+  for (let y = Math.round(top + (bot - top) * 0.04); y <= Math.round(top + (bot - top) * 0.93); y++) {
     let l = -1, r = -1;
     for (let x = 0; x < w; x++) if (body[y * w + x]) { if (l < 0) l = x; r = x; }
-    if (l < 0 || r - l < (bot - top) * 0.08) continue;
+    if (l < 0 || r - l < (bot - top) * 0.03) continue;
     const mid = (l + r) / 2; ly += y; lx += mid; lyy += y * y; lxy += y * mid; k++;
   }
   let angle = 0;
@@ -127,15 +128,55 @@ export function finish({ rgba, w, h, mask, mw, mh, kp = { x: 0.5, y: 0.55 }, alp
     const slope = (k * lxy - ly * lx) / Math.max(1e-6, k * lyy - ly * ly); // dx per dy (down the picture)
     angle = Math.atan(slope) * 180 / Math.PI; // positive: the top leans left
   }
-  if (Math.abs(angle) < 1 || Math.abs(angle) > 25) angle = 0;
-  const rad = angle * Math.PI / 180, cs = Math.cos(rad), sn = Math.sin(rad);
-  // rotation that undoes the lean, about the centroid; output canvas = picture size
-  const rot = (x, y) => [cx + (x - cx) * cs - (y - cy) * sn, cy + (x - cx) * sn + (y - cy) * cs];
+  if (Math.abs(angle) < 0.4 || Math.abs(angle) > 25) angle = 0;
+  // For each point of the straightened picture, where to read in the photo: turn it by the lean, about
+  // the centroid. (The bottle's top leans by `angle`, so a point above the middle reads from that side.)
+  const rad = -angle * Math.PI / 180, cs = Math.cos(rad), sn = Math.sin(rad);
+  const turn = (x, y) => [cx + (x - cx) * cs - (y - cy) * sn, cy + (x - cx) * sn + (y - cy) * cs];
+
+  // 3b. Seen from a little above or below, a straight bottle looks narrower at one end. Measure that on
+  //     the body (the rows near its full width, which are a straight cylinder on nearly every bottle) and
+  //     widen or narrow each row to match, up to 10%.
+  const rowL = new Float32Array(h).fill(-1), rowR = new Float32Array(h).fill(-1);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x += 2) {
+    const [qx, qy] = angle ? turn(x, y) : [x, y];
+    if (qx < 0 || qy < 0 || qx > w - 1 || qy > h - 1) continue;
+    if (body[Math.round(qy) * w + Math.round(qx)]) { if (rowL[y] < 0) rowL[y] = x; rowR[y] = x; }
+  }
+  let wMax = 0, yt = h, yb = -1;
+  for (let y = 0; y < h; y++) if (rowL[y] >= 0) { wMax = Math.max(wMax, rowR[y] - rowL[y]); yt = Math.min(yt, y); yb = y; }
+  let kp0 = 0, kq = 0, cA = 0, cB = 0, yRef = 0;
+  {
+    let n = 0, sy = 0, sw = 0, syy = 0, syw = 0, sc = 0, syc = 0, ylo = h, yhi = 0;
+    for (let y = Math.round(yt + (yb - yt) * 0.25); y <= Math.round(yb - (yb - yt) * 0.04); y++) {
+      if (rowL[y] < 0) continue;
+      const wd = rowR[y] - rowL[y]; if (wd < wMax * 0.9) continue;
+      const c = (rowL[y] + rowR[y]) / 2;
+      n++; sy += y; sw += wd; syy += y * y; syw += y * wd; sc += c; syc += y * c; ylo = Math.min(ylo, y); yhi = Math.max(yhi, y);
+    }
+    if (n > 20 && yhi - ylo > (yb - yt) * 0.2) {
+      const den = n * syy - sy * sy;
+      kq = (n * syw - sy * sw) / den; kp0 = (sw - kq * sy) / n;
+      cB = (n * syc - sy * sc) / den; cA = (sc - cB * sy) / n;
+      yRef = sy / n;
+      const taper = Math.abs(kq) * (yb - yt) / wMax;
+      if (taper < 0.015 || taper > 0.25) kq = 0;
+    }
+  }
+  const wRef = kp0 + kq * yRef;
+  // the row's scale: how much wider the bottle should be at this height than the photo shows it
+  const rowScale = (y) => kq ? Math.min(1.1, Math.max(0.9, wRef / Math.max(1, kp0 + kq * y))) : 1;
+  const axis = cA + cB * yRef;
+  const rot = (x, y) => {
+    const s = rowScale(y), xs = kq ? cA + cB * y + (x - axis) / s : x;
+    return angle ? turn(xs, y) : [xs, y];
+  };
+  angle = angle || 0;
 
   // 4. Tight box around the (straightened) bottle.
   let x0 = w, y0 = h, x1 = -1, y1 = -1;
   for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) {
-    const [qx, qy] = angle ? rot(x, y) : [x, y];
+    const [qx, qy] = rot(x, y);
     if (qx < 0 || qy < 0 || qx > w - 1 || qy > h - 1) continue;
     if (sampleF(a, w, h, qx, qy) > 0.08) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
   }
@@ -163,7 +204,7 @@ export function finish({ rgba, w, h, mask, mw, mh, kp = { x: 0.5, y: 0.55 }, alp
   const out = new Uint8ClampedArray(ow * oh * 4);
   for (let oy = 0; oy < oh; oy++) for (let ox = 0; ox < ow; ox++) {
     const x = x0 + (ox + 0.5) / sc - 0.5, y = y0 + (oy + 0.5) / sc - 0.5;
-    const [qx, qy] = angle ? rot(x, y) : [x, y];
+    const [qx, qy] = rot(x, y);
     const o = (oy * ow + ox) * 4;
     if (qx < 0 || qy < 0 || qx > w - 1 || qy > h - 1) { out[o + 3] = 0; continue; }
     const al = sampleF(a, w, h, qx, qy);
@@ -180,7 +221,7 @@ export function finish({ rgba, w, h, mask, mw, mh, kp = { x: 0.5, y: 0.55 }, alp
     out[o] = l + (r - l) * 1.1; out[o + 1] = l + (g - l) * 1.1; out[o + 2] = l + (b - l) * 1.1;
     out[o + 3] = al * 255;
   }
-  return { rgba: out, w: ow, h: oh, angle, box };
+  return { rgba: out, w: ow, h: oh, angle, taper: kq ? kq * (yb - yt) / wMax : 0, box };
 }
 
 function isEdge(bin, w, h, i) {

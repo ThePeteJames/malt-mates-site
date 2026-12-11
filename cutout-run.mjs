@@ -54,30 +54,47 @@ export async function detect({ rgba, w, h, kp }) {
            area: r.area / (r.mw * r.mh), widest: r.maxRow / r.mw };
 }
 
+export function climbNeck(seg, img, m, kp) {
+  const r = region(m, kp);
+  if (!r.area) return;
+  const { mw, mh } = r, bh = r.bot - r.top, bodyW = r.maxRow;
+  const cur = r.body.slice();
+  let top = r.top, reach = r.top, misses = 0, calls = 0;
+  const topMid = (t) => { let sx = 0, n = 0; for (let y = t; y < Math.min(mh, t + 3); y++) for (let x = 0; x < mw; x++) if (cur[y * mw + x]) { sx += x; n++; } return n ? sx / n : (r.left + r.right) / 2; };
+  let cx = topMid(top), width = bodyW;
+  while (calls < 5 && reach > mh * 0.02 && r.top - reach < bh * 0.9) {
+    const sy = Math.max(1, reach - Math.max(2, mh * (misses ? 0.045 : 0.012)));
+    const kp2 = { x: cx / mw, y: sy / mh };
+    const m2 = segmentAt(seg, img, kp2); calls++;
+    let ok = false;
+    if (m2 && m2.mw === mw && m2.mh === mh) {
+      const r2 = region(m2, kp2), c2 = (r2.left + r2.right) / 2;
+      ok = r2.area > 0 && r2.area < r.area * 0.5 && r2.maxRow < bodyW * 0.8 && r2.maxRow <= width * 1.25 &&
+           Math.abs(c2 - cx) < bodyW * 0.2 && r2.top < top && r2.top > 0 && r2.left > 0 && r2.right < mw - 1 &&
+           r2.bot >= top - mh * 0.08 && r2.bot <= top + mh * 0.02;
+      if (ok) {
+        for (let i = 0; i < cur.length; i++) if (r2.body[i]) { cur[i] = 1; m.mask[i] = Math.max(m.mask[i], m2.mask[i]); }
+        // bridge any small gap between the piece and what was there, at the piece's width
+        let gl = mw, gr = -1;
+        for (let x = 0; x < mw; x++) if (r2.body[r2.bot * mw + x]) { gl = Math.min(gl, x); gr = Math.max(gr, x); }
+        for (let y = r2.bot + 1; y <= top + 1 && y < mh; y++) for (let x = gl; x <= gr; x++) { cur[y * mw + x] = 1; m.mask[y * mw + x] = Math.max(m.mask[y * mw + x], 0.9); }
+        top = reach = r2.top; cx = topMid(top); width = r2.maxRow; misses = 0;
+      }
+    }
+    if (!ok && ++misses > 1) break;
+    if (!ok) reach = sy;   // look a little higher next time
+  }
+}
+
 // rgba: Uint8ClampedArray (w x h). kp: {x, y} 0..1 on the bottle. alpha: optional kept transparency.
 export async function cutout({ rgba, w, h, kp, alpha, maxH }) {
   const seg = await segmenter();
   const img = new ImageData(new Uint8ClampedArray(rgba), w, h);
   const m = segmentAt(seg, img, kp);
   if (!m) throw new Error('the model gave no outline');
-  // The model often leaves out a dark neck and cap. Ask again just above the shoulders and add what it
-  // finds there if it is a narrow piece standing on top of the bottle.
-  try {
-    const r = region(m, kp);
-    if (r.area && r.top > r.mh * 0.03) {
-      let sx = 0, n = 0;
-      for (let y = r.top; y < Math.min(r.mh, r.top + 3); y++) for (let x = 0; x < r.mw; x++) if (r.body[y * r.mw + x]) { sx += x; n++; }
-      const kp2 = { x: sx / n / r.mw, y: Math.max(0, r.top - r.mh * 0.02) / r.mh };
-      const m2 = segmentAt(seg, img, kp2);
-      if (m2 && m2.mw === r.mw && m2.mh === r.mh) {
-        const r2 = region(m2, kp2);
-        let touch = false;
-        for (let y = Math.max(0, r.top - 3); y <= Math.min(r.mh - 1, r.top + 3) && !touch; y++)
-          for (let x = 0; x < r.mw; x++) if (r2.body[y * r.mw + x] && (r.body[y * r.mw + x] || (y + 1 < r.mh && r.body[(y + 1) * r.mw + x]))) { touch = true; break; }
-        if (touch && r2.top < r.top && r2.area < r.area * 0.45 && r2.maxRow < r.maxRow * 0.8 && r2.top > 0)
-          for (let i = 0; i < m.mask.length; i++) if (r2.body[i]) m.mask[i] = Math.max(m.mask[i], m2.mask[i]);
-      }
-    }
-  } catch {}
+  // The model often leaves out a dark neck and cap. Climb from the shoulders: ask again just above the top
+  // of what's found so far, keep what it finds there if it is a narrower piece standing centred on top,
+  // and go on up from that piece. A miss (clear glass, a gap) skips a little higher once.
+  try { climbNeck(seg, img, m, kp); } catch {}
   return finish({ rgba, w, h, mask: m.mask, mw: m.mw, mh: m.mh, kp, alpha, maxH: maxH || 900 });
 }
