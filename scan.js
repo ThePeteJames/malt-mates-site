@@ -510,16 +510,13 @@ function placeCheck(kind){
     return kind === 'label' ? [true, 'Hold still'] : [now() - S.t0 > 1.8, 'Pull back slowly'];
   }
   if (!b) return [false, kind === 'label' ? 'Aim at the label' : 'Keep it in the middle'];
-  // the phone upright and level, so the label's lines come out straight (only when the phone says how it's held)
-  const pt = pitch(), rl = roll();
-  const tipped = pt != null && Math.abs(pt) > 14 ? 'Hold the phone upright' : rl != null && rl > 8 ? 'Hold the phone straight' : '';
+  // (a tipped phone is not asked about: the saved bottle is straightened afterwards)
   const w = (b.x1 - b.x0)/vw;
   if (kind === 'label'){
     // close, but with both sides of the bottle in view, so the label's edges are in the picture
     const edges = b.x0 > vw*0.03 && b.x1 < vw*0.97;
     if (!edges && w > 0.8) return [false, 'Back a little'];
     if (w < CLOSE) return [false, 'Closer'];
-    if (tipped) return [false, tipped];
     return [edges, edges ? 'Hold still' : 'Back a little'];
   }
   // whole bottle: inside the view with a margin. If the outline looks short for a bottle, the model
@@ -532,7 +529,6 @@ function placeCheck(kind){
   // a whole bottle is clearly taller than it is wide; if the model keeps seeing only part of it,
   // after a while go by the cut-out check instead
   const shaped = hgt >= 1.6*(b.x1 - b.x0) || (now() - S.t0 > 6 && w < 0.5);
-  if (inside && shaped && tipped) return [false, tipped];
   return [inside && shaped, inside && shaped ? 'Hold still' : 'Pull back slowly'];
 }
 // One step: wait until the bottle is placed, still and sharp, keeping the sharpest moment.
@@ -551,10 +547,9 @@ function stepAim(t, dt, kind){
     S.hold += dt;
     if ((!S.cand || S.sc > S.candSc*1.02) && t - S.lastGrab > 0.15){ S.cand = grabShot(kind); S.candSc = S.sc; S.lastGrab = t; }
   } else S.hold = Math.max(0, S.hold - dt*1.5);
-  let h = words;
-  if (placed && !S.steadyOk) h = 'Hold still';
-  if (S.retake && t - S.t0 < 1.8) h = S.retake;
-  hint(h);
+  // The same words in the same order on every scan, so the movement becomes a habit:
+  // fill the screen with the label, hold still; pull back slowly, hold still.
+  hint(placed ? 'Hold still' : kind === 'label' ? 'Fill the screen with the label' : 'Pull back slowly');
   return S.hold >= (kind === 'label' ? HOLD*1.4 : HOLD) && S.cand;
 }
 
@@ -602,7 +597,7 @@ function step(t, dt){
     else if (v.state === 'bad'){
       // only the step back needs doing again, a little further
       if (v.why === 'base') S.tightBot = (S.tightBot||0) + 1; else S.tight = (S.tight||0) + 1;
-      S.retake = v.why === 'cap' ? 'Pull back: show the cap' : v.why === 'base' ? 'Pull back: show the base' : 'Pull back a little';
+      S.retake = v.why;   // no new words: it just asks for a little more pulling back
       S.whole = null; buzz([30,60,30]); startStep('back');
     }
   }

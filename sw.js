@@ -1,7 +1,7 @@
 // Maltmates service worker: network first, so updates show straight away; cache for offline.
 // GitHub Pages tells browsers to keep files for 10 minutes, so ask the server every time (no-cache)
 // instead of taking the browser's own copy; the server answers 'not modified' when nothing changed.
-const CACHE = 'maltmates-v9';
+const CACHE = 'maltmates-v10';
 const SHELL = ['./', 'index.html', 'shelf.css', 'scan.css', 'store.js', 'scan.js', 'cutout.js', 'cutout-run.mjs', 'cutout-core.mjs', 'cutout-worker.mjs', 'mediapipe/vision_bundle.mjs', 'shelf.js', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
   'fonts/Pacifico-Regular.woff2', 'fonts/Montserrat-Medium.woff2', 'fonts/Montserrat-SemiBold.woff2'];
