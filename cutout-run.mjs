@@ -52,7 +52,17 @@ export async function detect({ rgba, w, h, kp }) {
   const seedIn = r.body[Math.round(kp.y * (r.mh - 1)) * r.mw + Math.round(kp.x * (r.mw - 1))] === 1;
   if (!r.area || !seedIn) return { found: false };
   return { found: true, box: { top: r.top / r.mh, bot: (r.bot + 1) / r.mh, left: r.left / r.mw, right: (r.right + 1) / r.mw },
-           area: r.area / (r.mw * r.mh), widest: r.maxRow / r.mw };
+           area: r.area / (r.mw * r.mh), widest: r.maxRow / r.mw, rows: outlineRows(r) };
+}
+// The outline, row by row: [y, left, right] as shares of the picture (for the live dot net).
+function outlineRows(r) {
+  const out = [], step = Math.max(1, Math.round(r.mh / 96));
+  for (let y = r.top; y <= r.bot; y += step) {
+    let l = -1, rr = -1;
+    for (let x = 0; x < r.mw; x++) if (r.body[y * r.mw + x]) { if (l < 0) l = x; rr = x; }
+    if (l >= 0) out.push([(y + 0.5) / r.mh, l / r.mw, (rr + 1) / r.mw]);
+  }
+  return out;
 }
 
 export function climbNeck(seg, img, m, kp) {

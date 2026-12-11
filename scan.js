@@ -466,7 +466,7 @@ const det = { box:null, at:0, busy:false, fails:0, ms:0, off:false, alt:null };
 const dcv = document.createElement('canvas'), dctx = dcv.getContext('2d', { willReadFrequently:true });
 function detectTick(t){
   if (det.busy || det.off || t - det.at < 0.2) return;
-  if (mode==='demo'){ det.box = demoBox(t); det.at = t; return; }
+  if (mode==='demo'){ det.box = demoBox(t); det.rows = det.box ? demoRows(det.box) : null; det.trackAt = { x: S.track.x, y: S.track.y }; det.fresh = true; det.at = t; return; }
   if (!video || !window.MMCutout?.detect) { det.off = true; return; }
   const [sw,sh] = srcDims(); if (!sw) return;
   const W = 200, H = Math.round(W*vh/vw);
@@ -474,7 +474,7 @@ function detectTick(t){
   dctx.setTransform(W/vw,0,0,W/vw,0,0); drawCover(dctx, video, sw, sh, vw, vh, mode==='camera'?rot:0); dctx.setTransform(1,0,0,1,0,0);
   // Usually the model is asked about the point under the crosshair. If all it found there was the label
   // (wide and short), the next look is just below it, at the glass, and the two outlines are joined.
-  const R = RET(), t0 = performance.now(), alt = det.alt; det.busy = true; det.alt = null;
+  const R = RET(), t0 = performance.now(), alt = S.phase === 'net' ? null : det.alt, tk = { x: S.track.x, y: S.track.y }; det.busy = true; det.alt = null;
   const seed = alt ? { x: alt.x/vw, y: alt.y/vh } : { x: R.x/vw, y: R.y/vh };
   MMCutout.detect(dcv, seed).then(r => {
     det.ms = performance.now() - t0; det.fails = 0;
@@ -484,14 +484,21 @@ function detectTick(t){
       if (b && b.x0 < p.x1 && b.x1 > p.x0 && b.y0 <= p.y1 + vh*0.02) b = { x0: Math.min(b.x0,p.x0), x1: Math.max(b.x1,p.x1), y0: Math.min(b.y0,p.y0), y1: Math.max(b.y1,p.y1) };
       else b = p;
     }
-    det.box = b;
+    det.box = b; det.trackAt = tk; det.fresh = true;
+    det.rows = b && r.rows ? r.rows.map(([y, l, rr]) => [y*vh, l*vw, rr*vw]) : null;
+    if (b && S.phase === 'net' && !S.net?.M && det.rows) det.energy = rowEnergy(det.rows, W/vw);
     if (!alt && b && S.phase === 'back' && (b.y1 - b.y0) < 1.6*(b.x1 - b.x0) && b.y1 < vh*0.9)
       det.alt = { x: (b.x0 + b.x1)/2, y: b.y1 + Math.min(vh*0.05, (b.y1 - b.y0)*0.25), prev: b };
   }).catch(() => { if (++det.fails >= 3) det.off = true; det.box = null; })
     .finally(() => { det.busy = false; det.at = now(); });
 }
 // The demo's pretend bottle: close up first, then further away as you "pull back".
-function demoZoom(t){ const zl = clamp(0.72*vw/(2*demoGeom().W), 1, 3); return !S ? 1 : S.phase === 'label' ? zl : S.phase === 'back' ? Math.max(0.75, zl - (t - S.t0)*0.6) : 0.75; }
+function demoZoom(t){ const zl = clamp(0.72*vw/(2*demoGeom().W), 1, 3);
+  if (S && (S.phase === 'net' || S.phase === 'check')){
+    const n = S.net, g = S.demoZ ?? 0.75, want = n && n.M && t - n.lockT > 0.8 && n.dots.some(d => d.label && !d.done) ? zl*0.85 : 0.75;
+    S.demoZ = g + clamp(want - g, -0.012, 0.012); return S.demoZ;
+  }
+  return !S ? 1 : S.phase === 'label' ? zl : S.phase === 'back' ? Math.max(0.75, zl - (t - S.t0)*0.6) : 0.75; }
 function demoBox(t){
   if (Math.abs(cam.x) > vw*0.2) return null;
   const G = demoGeom(), z = demoZoom(t);
@@ -556,10 +563,10 @@ function stepAim(t, dt, kind){
 
 // A picture straight from the camera at its full resolution: for the label, a crop round it; for the
 // whole bottle, a strip the full height of the view.
-function grabShot(kind){
-  const R = RET(), b = det.box || { x0: vw*0.3, x1: vw*0.7, y0: vh*0.15, y1: vh*0.85 };
+function grabShot(kind, bx){
+  const R = RET(), b = bx || det.box || { x0: vw*0.3, x1: vw*0.7, y0: vh*0.15, y1: vh*0.85 };
   let r;
-  if (kind === 'label'){ const m = vw*0.03; r = { x: b.x0 - m, y: R.y - vh*0.34, w: b.x1 - b.x0 + 2*m, h: vh*0.68 }; }
+  if (kind === 'label'){ const m = vw*0.03; r = bx ? { x: b.x0 - m, y: b.y0, w: b.x1 - b.x0 + 2*m, h: b.y1 - b.y0 } : { x: b.x0 - m, y: R.y - vh*0.34, w: b.x1 - b.x0 + 2*m, h: vh*0.68 }; }
   else { const half = Math.max((b.x1 - b.x0)*0.8, vw*0.2); r = { x: (b.x0+b.x1)/2 - half, y: 0, w: half*2, h: vh }; }
   r.x = clamp(r.x, 0, vw - 10); r.w = Math.min(r.w, vw - r.x); r.y = clamp(r.y, 0, vh - 10); r.h = Math.min(r.h, vh - r.y);
   const c = grabView(r, kind === 'whole' ? 2800 : 3000);
@@ -608,9 +615,9 @@ function strip(draw, box, rel){
   return { g, gw: GW, gh: GH };
 }
 // the straight-on strip, from the whole-bottle picture just taken
-function sideRef(w){
+function sideRef(w, rel){
   w.ref = null; const b = w.box; if (!b || mode==='demo' || !window.MMTurn) return;
-  w.rel = clamp((RET().y - b.y0)/(b.y1 - b.y0), 0.3, 0.8);
+  w.rel = rel ?? clamp((RET().y - b.y0)/(b.y1 - b.y0), 0.3, 0.8);
   try { w.ref = strip(ctx => ctx.drawImage(w.c, w.r.x, w.r.y, w.r.w, w.r.h), b, w.rel); } catch { w.ref = null; }
 }
 /* ---------- tracking dots ----------
@@ -676,13 +683,290 @@ function stepSide(t, dt){
   return false;
 }
 
+/* ---------- the dot net ----------
+   Back to basics: find the bottle's outline, find the label on it, and cover both with a net of dots. Each dot
+   fills in once its part of the bottle has been in view for a moment while the phone isn't moving fast; the
+   label's dots (closer together) also need the phone near enough to read it. Move about naturally until
+   every dot is filled. There are no steps to pass: the pictures are taken by themselves at the best moments,
+   the whole bottle when all of it is in view, the label close up, and a view from each side if you happen to
+   go round a little.
+   The net is fixed to the bottle: it is laid out once, from the first good view of the whole bottle, and from
+   then on follows the outline the model finds (and the picture's movement in between). */
+const NET_SEEN = 0.2, NET_CLOSE = 0.25, NET_STEP = 0.4, NET_LSTEP = 0.3;
+const VIEW_T = () => vh*0.07, VIEW_B = () => vh*0.88;
+function startNet(){
+  startStep('net');
+  S.net = { M: null, P: null, dots: [], lockN: 0, lockBox: null, lockT: 0, lastNew: now(), track: { x: S.track.x, y: S.track.y }, wholeSc: 0, labelSc: 0, sideSc: { l: 0, r: 0 }, sideCand: { l: null, r: null }, lastGrab: 0, lastWhole: 0, lastLabel: 0, lastEst: 0, phi: 0, fast: false, seenAll: 0 };
+  S.whole = null; S.label = null; S.sides = []; S.tight = 0; S.tightBot = 0;
+}
+// how busy each row of the small picture is inside the outline: labels have print, glass mostly doesn't
+function rowEnergy(rows, k){
+  const W = dcv.width, H = dcv.height; let d;
+  try { d = dctx.getImageData(0, 0, W, H).data; } catch { return null; }
+  const g = (x, y) => { const i = (y*W + x)*4; return d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11; };
+  return rows.map(([y, l, r]) => {
+    const yy = clamp(Math.round(y*k), 1, H - 2), w = r - l, x0 = clamp(Math.round((l + w*0.15)*k), 1, W - 2), x1 = clamp(Math.round((r - w*0.15)*k), 1, W - 2);
+    let e = 0, n = 0;
+    for (let x = x0; x <= x1; x++){ e += Math.abs(g(x+1, yy) - g(x-1, yy)) + Math.abs(g(x, yy+1) - g(x, yy-1)); n++; }
+    return n ? e/n : 0;
+  });
+}
+function demoRows(b){
+  const out = [], h = b.y1 - b.y0, w = b.x1 - b.x0, cx = (b.x0 + b.x1)/2;
+  for (let i = 0; i <= 60; i++){
+    const f = i/60, y = b.y0 + f*h; if (y < 0 || y > vh) continue;
+    const hw = f < 0.22 ? w*0.17 : f < 0.36 ? w*(0.17 + 0.33*(f - 0.22)/0.14) : w/2;
+    out.push([y, Math.max(0, cx - hw), Math.min(vw, cx + hw)]);
+  }
+  return out;
+}
+const median = (a) => { if (!a.length) return 0; const b = a.slice().sort((x, y) => x - y); return b[b.length >> 1]; };
+const clippedX = (l, r) => l <= vw*0.012 || r >= vw*0.988;
+
+// Lay the net out from a view with the whole bottle in it (rows: [y, left, right] in screen points).
+function buildNet(rows, energy){
+  const top = rows[0][0], bot = rows[rows.length - 1][0], hgt = bot - top;
+  const mid = rows.filter(([y]) => y > top + hgt*0.4 && y < top + hgt*0.85);
+  const r = median(mid.map(([, l, rr]) => (rr - l)/2)), cxRef = median(mid.map(([, l, rr]) => (l + rr)/2));
+  if (!(r > 4)) return null;
+  // did the model catch the neck? If the top is nearly as wide as the body, it stopped at the shoulders:
+  // the net carries on upwards for a neck and cap of a usual size
+  const topRows = rows.filter(([y]) => y < top + hgt*0.08), topW = median(topRows.map(([, l, rr]) => rr - l));
+  const guess = topW > 1.1*r ? 1.4*r : 0, y0 = top - guess, H = (bot - y0)/r;
+  const N = 48, prof = [];
+  const topC = median(topRows.map(([, l, rr]) => (l + rr)/2));
+  for (let i = 0; i <= N; i++){
+    const y = y0 + (i/N)*(bot - y0);
+    if (y < top){ prof.push({ c: (topC - cxRef)/r, hw: 0.4 }); continue; }
+    let best = rows[0]; for (const row of rows) if (Math.abs(row[0] - y) < Math.abs(best[0] - y)) best = row;
+    prof.push({ c: ((best[1] + best[2])/2 - cxRef)/r, hw: Math.max(0.12, (best[2] - best[1])/2/r) });
+  }
+  // the label: the busiest stretch of the body below the shoulders, about 40% of its height
+  const shoulderY = (rows.find(([, l, rr]) => rr - l >= 1.7*r) || rows[0])[0];
+  const bodyLen = bot - shoulderY, win = bodyLen*0.42;
+  let lab = { y0: shoulderY + bodyLen*0.35, y1: shoulderY + bodyLen*0.77 };
+  if (energy && energy.length === rows.length && bodyLen > 0){
+    let best = -1;
+    for (let a = shoulderY; a + win <= bot - bodyLen*0.04; a += bodyLen*0.02){
+      let e = 0, n = 0;
+      rows.forEach(([y], i) => { if (y >= a && y <= a + win){ e += energy[i]; n++; } });
+      if (n && e/n > best){ best = e/n; lab = { y0: a, y1: a + win }; }
+    }
+  }
+  const F = (y) => (y - y0)/(bot - y0);
+  const M = { H, prof, topF: F(top), label: { f0: F(lab.y0), f1: F(lab.y1) } };
+  const dots = [];
+  const profAt = (f) => M.prof[clamp(Math.round(f*N), 0, N)];
+  const addRow = (f, step, isLabel) => {
+    const { hw } = profAt(f), n = Math.max(1, Math.floor(1.7*hw/step) + 1);
+    for (let i = 0; i < n; i++) dots.push({ f, u: n === 1 ? 0 : -0.85 + 1.7*i/(n - 1), label: isLabel, seen: 0, done: false });
+  };
+  let f = 0.025;
+  while (f < 0.975){
+    const inLabel = f >= M.label.f0 && f <= M.label.f1, step = inLabel ? NET_LSTEP : NET_STEP;
+    addRow(f, step, inLabel); f += step/H;
+  }
+  M.N = N; M.profAt = profAt;
+  return { M, dots, pose: { cx: cxRef, s: r, y0 } };
+}
+// where a point of the bottle is on screen now
+function netXY(P, M, f, u){ const p = M.profAt(f); return [P.cx + (p.c + u*p.hw)*P.s, P.y0 + f*M.H*P.s]; }
+function netBox(P, M){
+  let w = 0; for (const p of M.prof) w = Math.max(w, Math.abs(p.c) + p.hw);
+  return { x0: P.cx - w*P.s, x1: P.cx + w*P.s, y0: P.y0, y1: P.y0 + M.H*P.s };
+}
+// follow the bottle: a new outline from the model, carried forward by how the picture moved since it was taken
+function netPose(n){
+  const rows = det.rows, M = n.M, P = n.P;
+  if (det.fresh && rows && rows.length > 3){
+    det.fresh = false;
+    const top = rows[0][0], bot = rows[rows.length - 1][0];
+    const ok = rows.filter(([, l, r]) => !clippedX(l, r));
+    // the width of the body: rows that aren't the neck and aren't cut off at the sides
+    const wide = ok.filter(([, l, r]) => r - l > 0.6*Math.max(...ok.map(([, a, b]) => b - a)));
+    const sNew = wide.length > 2 ? median(wide.map(([, l, r]) => (r - l)/2)) : P.s;
+    const cNew = wide.length > 2 ? median(wide.map(([, l, r]) => (l + r)/2)) : P.cx;
+    let y0;
+    if (bot < vh*0.985) y0 = bot - M.H*sNew;
+    else if (top > vh*0.015) y0 = top - M.topF*M.H*sNew;
+    else y0 = vh/2 + (P.y0 - vh/2)*(sNew/P.s);
+    const dx = S.track.x - (det.trackAt?.x ?? S.track.x), dy = S.track.y - (det.trackAt?.y ?? S.track.y);
+    // a look that disagrees a lot with where the bottle was followed to (the model sometimes sees just the
+    // label) is ignored, unless the next few agree with it
+    const odd = Math.abs(sNew/P.s - 1) > 0.6 || Math.abs(y0 + dy - P.y0) > 0.2*M.H*P.s;
+    n.odd = odd ? (n.odd || 0) + 1 : 0;
+    if (!odd || n.odd >= 3){
+      const k = n.odd >= 3 || mode === 'demo' ? 1 : 0.6; n.odd = 0;
+      P.s = lerp(P.s, sNew, k); P.cx = lerp(P.cx, cNew + dx, k); P.y0 = lerp(P.y0, y0 + dy, k);
+    } else if (Math.abs(sNew/P.s - 1) < 0.35) P.cx = lerp(P.cx, cNew + dx, 0.5);
+    n.seenAt = now();
+  } else if (det.fresh) { det.fresh = false; }
+  // in between, follow the picture's own movement
+  P.cx += S.track.x - n.track.x; P.y0 += S.track.y - n.track.y;
+  n.track = { x: S.track.x, y: S.track.y };
+}
+function inView(x, y, f){
+  const top = VIEW_T() + (f < 0.15 ? (S.tight||0)*vh*0.05 : 0), bot = VIEW_B() - (f > 0.85 ? (S.tightBot||0)*vh*0.04 : 0);
+  return x > 6 && x < vw - 6 && y > top && y < bot;
+}
+// Returns true once every dot is filled (or nearly all and nothing new for a while) and the pictures are in.
+function stepNet(t, dt){
+  const n = S.net, rows = det.rows, R = RET();
+  n.track = n.track || { x: S.track.x, y: S.track.y };
+  if (!n.M){
+    // waiting for a first view of the whole bottle, still enough for two looks in a row to agree
+    if (det.off){ hint('Point at a bottle'); return false; }
+    if (det.fresh && rows && rows.length > 6){
+      det.fresh = false;
+      const b = det.box, whole = b.y0 > vh*0.02 && b.y1 < vh*0.98 && !clippedX(b.x0, b.x1);
+      const same = n.lockBox && Math.abs(b.y1 - n.lockBox.y1) < vh*0.05 && Math.abs(b.x0 + b.x1 - n.lockBox.x0 - n.lockBox.x1) < vw*0.06 && Math.abs((b.x1 - b.x0) - (n.lockBox.x1 - n.lockBox.x0)) < vw*0.06;
+      n.lockN = whole ? (same ? n.lockN + 1 : 1) : 0; n.lockBox = whole ? { ...b } : null;
+      if (n.lockN >= 2){
+        const built = buildNet(rows, det.energy);
+        if (built){ n.M = built.M; n.dots = built.dots; n.P = built.pose; n.lockT = t; n.lastNew = t; n.track = { x: S.track.x, y: S.track.y }; clink(false); buzz(8); }
+      }
+    }
+    n.track = { x: S.track.x, y: S.track.y };
+    hint(det.box ? 'Fit the whole bottle in view' : 'Point at a bottle');
+    return false;
+  }
+  netPose(n);
+  const M = n.M, P = n.P, fresh = t - (n.seenAt || n.lockT) < 1;
+  n.fast = mode !== 'demo' && (vis.moving >= 1.8 || vis.diff >= 18);
+  const close = P.s >= vw*NET_CLOSE, steady = !n.fast && fresh;
+  let newDots = 0, openIn = 0, openLabel = 0, openAbove = 0, openBelow = 0, done = 0;
+  for (const d of n.dots){
+    if (d.done){ done++; continue; }
+    const [x, y] = netXY(P, M, d.f, d.u), iv = inView(x, y, d.f);
+    if (d.label) openLabel++;
+    if (!iv){ if (y < VIEW_T() + 30) openAbove++; else if (y > VIEW_B() - 30) openBelow++; continue; }
+    if (d.label && !close) continue;
+    openIn++;
+    if (steady){ d.seen += dt; if (d.seen >= NET_SEEN){ d.done = true; newDots++; done++; } }
+    else d.seen = Math.max(0, d.seen - dt*0.5);
+  }
+  if (newDots){ n.lastNew = t; if (!reduced) S.netPing = t; }
+  const total = n.dots.length; n.frac = total ? done/total : 0;
+
+  // the pictures: the whole bottle whenever all of it is in view; the label when close and all of it in view
+  const box = netBox(P, M);
+  const allIn = n.dots.every(d => d.label || (([x, y]) => inView(x, y, d.f))(netXY(P, M, d.f, d.u)));
+  const lab0 = P.y0 + M.label.f0*M.H*P.s, lab1 = P.y0 + M.label.f1*M.H*P.s;
+  const labIn = close && box.x0 > 2 && box.x1 < vw - 2 && lab0 > VIEW_T() - 10 && lab1 < VIEW_B() + 10;
+  if (steady && allIn && t - n.lastWhole > 0.25){
+    const sc = sharpNative(P.cx, (lab0 + lab1)/2)*P.s;
+    if (!S.whole || sc > n.wholeSc*1.04){ S.whole = grabShot('whole', box); S.whole.box = { ...box }; n.wholeSc = sc; n.lastWhole = t;
+      S.whole.rel = clamp(((lab0 + lab1)/2 - box.y0)/(box.y1 - box.y0), 0.3, 0.85); sideRef(S.whole, S.whole.rel); n.sideSc = { l: 0, r: 0 }; n.sideCand = { l: null, r: null }; }
+  }
+  if (steady && labIn && t - n.lastLabel > 0.25){
+    const sc = sharpNative(P.cx, (lab0 + lab1)/2)*P.s;
+    if (!S.label || sc > n.labelSc*1.04){ const pad = (lab1 - lab0)*0.1;
+      S.label = grabShot('label', { x0: box.x0, x1: box.x1, y0: lab0 - pad, y1: lab1 + pad }); n.labelSc = sc; n.lastLabel = t; }
+  }
+  // a view from each side, if you happen to go round a little (never asked for)
+  if (S.whole && S.whole.ref && steady && allIn && t - n.lastEst > 0.15 && mode !== 'demo'){
+    n.lastEst = t;
+    const [sw, sh] = srcDims();
+    if (sw){
+      const e = MMTurn.estimate(S.whole.ref, strip(ctx => drawCover(ctx, video, sw, sh, vw, vh, mode==='camera'?rot:0), box, S.whole.rel), SIDE_MAX, 0.035);
+      if (e.score > 0.5){ n.phi = e.phi;
+        const k = e.phi > 0 ? 'l' : 'r', a = Math.abs(e.phi);
+        if (a >= 0.35 && a <= SIDE_MAX && t - n.lastGrab > 0.25){
+          const sc = sharpNative(P.cx, (lab0 + lab1)/2)*a;
+          if (!n.sideCand[k] || sc > n.sideSc[k]*1.05){ const c = grabShot('whole', box); c.angle = e.phi; n.sideCand[k] = c; n.sideSc[k] = sc; n.lastGrab = t; }
+        }
+      }
+    }
+  }
+
+  // what to say: the one thing that would fill the most open dots
+  let words;
+  if (n.fast) words = 'Slower';
+  else if (!fresh) words = 'Point at the bottle';
+  else if (openLabel && !close && !openAbove && !openBelow) words = 'Closer to the label';
+  else if (openAbove && openBelow) words = 'Back a little';
+  else if (openAbove) words = 'Show the top';
+  else if (openBelow) words = 'Show the base';
+  else if (openLabel && !close) words = 'Closer to the label';
+  else if (openIn) words = 'Hold steady';
+  else if (!S.whole) words = 'Back a little';
+  else words = 'Move slowly over the open dots';
+  hint(words);
+
+  const quiet = t - n.lastNew;
+  const finished = (n.frac >= 1 && S.whole && (S.label || quiet > 1.5)) || (n.frac >= 0.9 && S.whole && quiet > 3);
+  if (finished){ S.sides = ['l', 'r'].map(k => n.sideCand[k]).filter(Boolean); return true; }
+  return false;
+}
+// the cut-out found the cap or the base cut off: open those dots again and leave more room there
+function netRetake(){
+  const v = S.verify;
+  if (!v || v.state !== 'bad') return false;
+  const n = S.net;
+  if (v.why === 'base') S.tightBot = (S.tightBot||0) + 1; else S.tight = (S.tight||0) + 1;
+  for (const d of n.dots) if ((v.why === 'base' ? d.f > 0.85 : v.why === 'cap' ? d.f < 0.15 : Math.abs(d.u) > 0.6)){ d.done = false; d.seen = 0; }
+  S.whole = null; n.wholeSc = 0; S.verify = null; buzz([30,60,30]);
+  S.phase = 'net'; S.t0 = now(); n.lastNew = now();
+  return true;
+}
+function drawNet(t){
+  const n = S.net, R = RET();
+  cx2.save(); cx2.globalAlpha = 1;
+  if (!n.M){
+    // the outline the model sees now, dashed, until the whole bottle is in view
+    const rows = det.rows;
+    if (rows && rows.length > 2){
+      cx2.setLineDash([6, 6]); cx2.lineWidth = 2.5; cx2.strokeStyle = 'rgba(246,231,200,.85)';
+      cx2.beginPath(); rows.forEach(([y, l], i) => i ? cx2.lineTo(l, y) : cx2.moveTo(l, y));
+      for (let i = rows.length - 1; i >= 0; i--) cx2.lineTo(rows[i][2], rows[i][0]);
+      cx2.closePath(); cx2.stroke(); cx2.setLineDash([]);
+    }
+    cx2.strokeStyle = 'rgba(246,231,200,.9)'; cx2.lineWidth = 3; cx2.beginPath(); cx2.arc(R.x, R.y, 22, 0, 7); cx2.stroke();
+    cx2.restore(); return;
+  }
+  const M = n.M, P = n.P;
+  // the outline, following the bottle
+  cx2.lineWidth = 2; cx2.strokeStyle = 'rgba(246,231,200,.55)'; cx2.beginPath();
+  for (let i = 0; i <= M.N; i++){ const [x, y] = netXY(P, M, i/M.N, -1); i ? cx2.lineTo(x, y) : cx2.moveTo(x, y); }
+  for (let i = M.N; i >= 0; i--){ const [x, y] = netXY(P, M, i/M.N, 1); cx2.lineTo(x, y); }
+  cx2.closePath(); cx2.stroke();
+  // the label, marked with corners
+  const [lx0, ly0] = netXY(P, M, M.label.f0, -1.08), [lx1, ly1] = netXY(P, M, M.label.f1, 1.08), L = Math.min(18, (lx1 - lx0)*0.2);
+  cx2.strokeStyle = '#e8a33d'; cx2.lineWidth = 3; cx2.lineCap = 'round';
+  for (const [x, y, sx, sy] of [[lx0, ly0, 1, 1], [lx1, ly0, -1, 1], [lx0, ly1, 1, -1], [lx1, ly1, -1, -1]]){ cx2.beginPath(); cx2.moveTo(x, y + sy*L); cx2.lineTo(x, y); cx2.lineTo(x + sx*L, y); cx2.stroke(); }
+  cx2.font = '600 11px system-ui, sans-serif'; cx2.fillStyle = '#e8a33d'; cx2.textBaseline = 'bottom'; cx2.fillText('LABEL', lx0 + 2, ly0 - 4);
+  // the dots
+  const rd = clamp(P.s*0.07, 2.5, 6);
+  for (const d of n.dots){
+    const [x, y] = netXY(P, M, d.f, d.u);
+    if (x < -10 || x > vw + 10 || y < -10 || y > vh + 10) continue;
+    const r = d.label ? rd*0.9 : rd;
+    if (d.done){ cx2.fillStyle = '#78dc8c'; cx2.beginPath(); cx2.arc(x, y, r, 0, 7); cx2.fill(); }
+    else {
+      const p = clamp(d.seen/NET_SEEN, 0, 1);
+      cx2.fillStyle = 'rgba(0,0,0,.35)'; cx2.beginPath(); cx2.arc(x, y, r + 1.5, 0, 7); cx2.fill();
+      cx2.strokeStyle = d.label ? '#f3c27a' : 'rgba(246,231,200,.95)'; cx2.lineWidth = 1.6; cx2.beginPath(); cx2.arc(x, y, r, 0, 7); cx2.stroke();
+      if (p > 0){ cx2.fillStyle = `rgba(120,220,140,${0.3 + 0.6*p})`; cx2.beginPath(); cx2.arc(x, y, r*p, 0, 7); cx2.fill(); }
+    }
+  }
+  // the circle in the middle fills as the net does
+  const f = n.frac || 0;
+  for (const [w, c] of [[7, 'rgba(0,0,0,.45)'], [3, 'rgba(246,231,200,.9)']]){ cx2.strokeStyle = c; cx2.lineWidth = w; cx2.beginPath(); cx2.arc(R.x, R.y, 22, 0, 7); cx2.stroke(); }
+  if (f > 0){ cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 5; cx2.beginPath(); cx2.arc(R.x, R.y, 22, -Math.PI/2, -Math.PI/2 + f*Math.PI*2); cx2.stroke(); }
+  if (S.phase === 'check'){ const a = t*5; cx2.strokeStyle = '#e8a33d'; cx2.lineWidth = 5; cx2.beginPath(); cx2.arc(R.x, R.y, 22, a, a + 1.6); cx2.stroke(); }
+  cx2.restore();
+}
+
 function step(t, dt){
   if (mode==='demo') demoDrive(t, dt); else analyse(t);
-  if (S.phase === 'label' || S.phase === 'back' || S.phase === 'side' || S.phase === 'next') detectTick(t);
+  if (S.phase === 'net' || S.phase === 'label' || S.phase === 'back' || S.phase === 'side' || S.phase === 'next') detectTick(t);
   S.rotPh += dt * (reduced ? 0 : 0.35);
 
-  if (S.phase === 'search'){ startStep('label'); }
-  if (S.phase === 'label'){
+  if (S.phase === 'search'){ startNet(); }
+  if (S.phase === 'net'){
+    if (stepNet(t, dt)){ verifyWhole(S.whole); S.phase = 'check'; S.t0 = t; clink(false); buzz(10); }
+  }
+  else if (S.phase === 'label'){
     if (stepAim(t, dt, 'label')){ S.label = S.cand; dotDone('label'); clink(false); buzz(10); S.burst = t; startStep('back'); }
   }
   else if (S.phase === 'back'){
@@ -703,7 +987,8 @@ function step(t, dt){
   else if (S.phase === 'check'){
     const v = S.verify || { state:'skip' };
     hint('Checking');
-    if (retakeIfBad()) {}
+    if (S.net && S.net.M){ if (netRetake()) {} else if (v.state === 'ok' || v.state === 'skip' || v.state === 'error' || t - v.t > 12){ S.phase = 'done'; S.t0 = t; S.doneAt = t; } }
+    else if (retakeIfBad()) {}
     else if (v.state === 'ok' || v.state === 'skip' || v.state === 'error' || t - v.t > 12){ S.phase = 'done'; S.t0 = t; S.doneAt = t; }
   }
   else if (S.phase === 'done'){
@@ -1086,9 +1371,10 @@ function frame(){
     // soft vignette so the light reads on a bright picture
     const vg = cx2.createRadialGradient(vw/2, vh*0.47, Math.min(vw,vh)*0.25, vw/2, vh*0.47, Math.max(vw,vh)*0.75);
     vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,.55)'); cx2.fillStyle = vg; cx2.fillRect(0,0,vw,vh);
-    if (S.phase === 'label' || S.phase === 'back' || S.phase === 'side' || S.phase === 'check') drawCues(t);
+    if (S.phase === 'net' || (S.phase === 'check' && S.net)) drawNet(t);
+    else if (S.phase === 'label' || S.phase === 'back' || S.phase === 'side' || S.phase === 'check') drawCues(t);
     if (S.phase === 'done'){ const bt = t - S.burst; if (bt >= 0 && bt < 0.5){ const R = RET(), e = easeOut(bt/0.5); cx2.strokeStyle = `rgba(120,220,140,${1-e})`; cx2.lineWidth = 4; cx2.beginPath(); cx2.arc(R.x, R.y, 30 + e*80, 0, 7); cx2.stroke(); } }
-    if (S.phase !== 'done' && S.phase !== 'next') drawCrosshair(t);
+    if (S.phase !== 'done' && S.phase !== 'next' && S.phase !== 'net' && !(S.phase === 'check' && S.net)) drawCrosshair(t);
     if (debugOn) drawDebug(t);
   }
   requestAnimationFrame(frame);
