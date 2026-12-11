@@ -208,7 +208,7 @@ export function finish({ rgba, w, h, mask, mw, mh, kp = { x: 0.5, y: 0.55 }, alp
     const o = (oy * ow + ox) * 4;
     if (qx < 0 || qy < 0 || qx > w - 1 || qy > h - 1) { out[o + 3] = 0; continue; }
     const al = sampleF(a, w, h, qx, qy);
-    if (al <= 0.004) { out[o + 3] = 0; continue; }
+    const a0 = al <= 0.004 ? 0 : al;
     // bilinear colour
     const ix = qx | 0, iy = qy | 0, jx = Math.min(w - 1, ix + 1), jy = Math.min(h - 1, iy + 1), fx = qx - ix, fy = qy - iy;
     let r = 0, g = 0, b = 0;
@@ -219,7 +219,7 @@ export function finish({ rgba, w, h, mask, mw, mh, kp = { x: 0.5, y: 0.55 }, alp
     // a touch more colour
     const l = r * 0.299 + g * 0.587 + b * 0.114;
     out[o] = l + (r - l) * 1.1; out[o + 1] = l + (g - l) * 1.1; out[o + 2] = l + (b - l) * 1.1;
-    out[o + 3] = al * 255;
+    out[o + 3] = a0 * 255;
   }
   return { rgba: out, w: ow, h: oh, angle, taper: kq ? kq * (yb - yt) / wMax : 0, box };
 }
@@ -301,7 +301,7 @@ export function lathe({ rgba, w, h }, opt = {}) {
     hist[Q(rgba[p], rgba[p + 1], rgba[p + 2])]++; hn++;
   }
   let newTop = top;
-  if (hn > 50) {
+  if (opt.trim && hn > 50) {
     const odd = [];
     for (let y = top; y < top + H * 0.12; y++) {
       let o = 0, c = 0;
@@ -338,7 +338,7 @@ export function lathe({ rgba, w, h }, opt = {}) {
       const den = n * s2 - s1 * s1, B = den ? (n * ssb - s1 * sb) / den : 0, A0 = (sb - B * s1) / n;
       const kb = Math.max(-0.35, Math.min(0.35, B / rb));
       lin.push([bot, kb, 1]);
-      if (kb > 0.01) flatBot = Math.max(top + Math.round(H * 0.8), Math.min(bot, Math.round(A0 + 0.02 * rb)));
+      if (kb > 0.01) flatBot = Math.max(bot - Math.round(H * 0.025), Math.min(bot, Math.round(A0 + 0.02 * rb)));
     }
   }
   if (opt.desmile !== false) {
@@ -352,7 +352,7 @@ export function lathe({ rgba, w, h }, opt = {}) {
     for (let f = 0.2; f <= 0.9; f += 0.1) {
       const yc = top + H * f, half = H * 0.06;
       let best = -1, bk = 0, bt = 0, tot = 0, cnt = 0;
-      for (let t = -0.1; t <= 0.1001; t += 0.02) for (let k = -0.3; k <= 0.3001; k += 0.02) {
+      for (let t = -0.2; t <= 0.2001; t += 0.02) for (let k = -0.3; k <= 0.3001; k += 0.02) {
         const means = [];
         for (let yy = Math.ceil((yc - half) * sc); yy <= (yc + half) * sc; yy++) {
           const y = yy / sc, p = P_(y), c = C(y); if (!(p > 0)) continue;
@@ -381,7 +381,7 @@ export function lathe({ rgba, w, h }, opt = {}) {
     }
   }
   // a label that leans (the camera off to one side, looking down) is levelled with a small shear
-  let T = 0; { let a = 0, b = 0; for (const [t, wt] of shear) { a += t * wt; b += wt; } if (shear.length >= 2 && b) T = Math.max(-0.1, Math.min(0.1, a / b)); }
+  let T = 0; { let a = 0, b = 0; for (const [t, wt] of shear) { a += t * wt; b += wt; } if (shear.length >= 2 && b) T = Math.max(-0.2, Math.min(0.2, a / b)); }
   let yk0 = bot; for (const [y] of lin) yk0 = Math.min(yk0, y); // no guessing past the highest measured ring
   const K = (y) => Math.max(-0.35, Math.min(0.35, ka + kbb * Math.max(yk0, y)));
   // 7. redraw upright and level: alpha from the profile (one-pixel soft edge), colour from the photo
@@ -400,18 +400,10 @@ export function lathe({ rgba, w, h }, opt = {}) {
       const u = Math.max(-1, Math.min(1, d / p));
       let sx = Math.max(0, Math.min(w - 1, Math.round(c + d - 0.5)));
       let sy = Math.max(0, Math.min(h - 1, y + (k * Math.sqrt(1 - u * u) + T * u) * p));
-      if (A(sx, Math.round(sy)) < 160) sy = y; // the curve would reach off the bottle: take the row as is
+      if (A(sx, Math.round(sy)) < 24) sy = y; // the curve would reach off the bottle: take the row as is
       const y0 = Math.floor(sy), y1 = Math.min(h - 1, y0 + 1), fy = sy - y0;
-      const yr = fy < 0.5 ? y0 : y1;
-      if (A(sx, yr) < 160) {
-        const st = d < 0 ? 1 : -1; let kx = sx;
-        while (kx >= 0 && kx < w && Math.abs(kx + 0.5 - c) > 0.5 && A(kx, yr) < 160) kx += st;
-        if (kx >= 0 && kx < w && A(kx, yr) >= 160) sx = kx;
-      }
       const i0 = (y0 * w + sx) * 4, i1 = (y1 * w + sx) * 4, di = ((y - tt + pad) * ow + ox) * 4;
-      const ok0 = rgba[i0 + 3] >= 160, ok1 = rgba[i1 + 3] >= 160;
-      const f1 = ok0 && ok1 ? fy : ok1 ? 1 : 0;
-      for (let ch = 0; ch < 3; ch++) o[di + ch] = rgba[i0 + ch] * (1 - f1) + rgba[i1 + ch] * f1;
+      for (let ch = 0; ch < 3; ch++) o[di + ch] = rgba[i0 + ch] * (1 - fy) + rgba[i1 + ch] * fy;
       o[di + 3] = a * 255;
     }
   }

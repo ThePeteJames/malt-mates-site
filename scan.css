@@ -20,9 +20,9 @@
 #scanner .sc-chip[aria-pressed="true"]{background:var(--amber);border-color:var(--amber);color:#1b1006}
 #scanner .sc-iconbtn{width:34px;height:34px;border-radius:50%;border:1px solid rgba(246,231,200,.22);background:rgba(246,231,200,.08);
   color:#f6e7c8;display:grid;place-items:center;cursor:pointer;font-size:16px}
-#scanner .sc-hint{position:fixed;left:50%;top:calc(var(--safe-t) + 64px);transform:translateX(-50%);z-index:5;
+#scanner .sc-hint{position:fixed;left:50%;bottom:calc(var(--safe-b) + 118px);transform:translateX(-50%);z-index:5;opacity:0;pointer-events:none;
   background:rgba(18,12,7,.62);border:1px solid rgba(246,231,200,.16);color:#f6e7c8;
-  padding:10px 20px;border-radius:999px;font-weight:700;font-size:21px;white-space:nowrap;letter-spacing:.01em;
+  padding:8px 16px;border-radius:999px;font-weight:600;font-size:17px;white-space:nowrap;letter-spacing:.01em;
   -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);transition:opacity .25s}
 #scanner .sc-shelf{position:fixed;left:0;right:0;bottom:0;z-index:4;height:calc(var(--safe-b) + 96px);
   padding:0 14px var(--safe-b);display:flex;align-items:flex-end;gap:10px;overflow-x:auto;
@@ -62,3 +62,17 @@
 #scanner .sc-shelf{border:0;margin:0;width:100%;font:inherit;color:inherit;cursor:pointer;text-align:left}
 #scanner .sc-shelf .sc-count{font-weight:700}
 #scanner .sc-chips { display: none; }   /* the scan no longer draws a wrap of light, so no style to choose */
+
+#scanner .sc-hint.on{opacity:1}
+#scanner .sc-chips{display:none}
+#scanner .sc-step{position:absolute;left:50%;top:calc(var(--safe-t) + 12px);transform:translateX(-50%);display:flex;gap:6px;
+  background:rgba(18,12,7,.6);border:1px solid rgba(246,231,200,.16);border-radius:999px;padding:4px;
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+#scanner .sc-step[hidden]{display:none}
+#scanner .sc-step span{display:flex;align-items:center;gap:7px;padding:6px 12px 6px 6px;border-radius:999px;font-weight:700;font-size:15px;
+  color:rgba(246,231,200,.55);white-space:nowrap;transition:background .25s,color .25s}
+#scanner .sc-step b{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;font-size:12px;
+  background:rgba(246,231,200,.14);color:inherit}
+#scanner .sc-step[data-on="back"] .s1,#scanner .sc-step[data-on="label"] .s2{background:#f6e7c8;color:#1b1006}
+#scanner .sc-step[data-on="back"] .s1 b,#scanner .sc-step[data-on="label"] .s2 b{background:#1b1006;color:#f6e7c8}
+#scanner .sc-step[data-on="label"] .s1{color:#78dc8c}

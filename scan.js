@@ -20,7 +20,25 @@ const easeOut = t => 1-Math.pow(1-clamp(t,0,1),3);
 const rand = (a,b) => a+Math.random()*(b-a);
 function toast(msg, ms=3200){ toastEl.textContent = msg; toastEl.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(()=>toastEl.classList.remove('on'), ms); }
 let hintText = '';
-function hint(t){ if (t !== hintText){ hintText = t; hintEl.textContent = t; } }
+// Words stay hidden while the scan goes well; they show only when nothing has moved on for a few seconds.
+const SHORT = { 'Pull back slowly':'Step back', 'Keep it in the middle':'Line up the bottle', 'Aim at the label':'Move closer', 'Get the whole bottle in view':'Step back', 'Fit the whole bottle in view':'Step back', 'Fill the screen with the label':'Closer',
+  'Move round it a little, either way':'Move round it', 'Now a little round the other way':'Now the other way' };
+let hintShown = false, introUntil = 0;
+function hint(t){ t = SHORT[t] || t; if (t !== hintText){ hintText = t; hintEl.textContent = t; } }
+const stepEl = $('#scStep');
+function stepTick(){
+  const k = !S ? '' : S.phase === 'back' ? 'back' : (S.phase === 'label' || S.phase === 'check') ? 'label' : '';
+  if (stepEl && stepEl.dataset.on !== k){ stepEl.dataset.on = k; stepEl.hidden = !k; }
+}
+function hintTick(t){
+  let show = false;
+  if (S && hintText && !['check','done','next'].includes(S.phase)){
+    if (!S.stuckAt || S.hold > 0.05) S.stuckAt = t;   // any progress starts the wait again
+    show = t - S.stuckAt > 3 || (!!S.retake && t - S.t0 < 2.5) || (t < introUntil && S.phase === 'back') || (S.phase === 'label' && S.stepIn && t - S.stepIn < 2.2);
+  }
+  if (show !== hintShown){ hintShown = show; hintEl.classList.toggle('on', show); }
+}
+
 
 /* ---------- bottle shapes ---------- */
 const SHAPES = {
@@ -400,6 +418,7 @@ function resetScan(){
         hold:0, cand:null, candSc:0, sc:0, sMax:0, whole:null, label:null, sides:[], verify:null, tight:0, tightBot:0, retake:'', ok:false, steadyOk:false, sharpOk:false, lostFor:0, burst:-9,
         bubbles: Array.from({length: reduced?12:34}, ()=>({ x:rand(-1,1), y:Math.random(), s:rand(.4,1), w:rand(0,6.28) })),
         pour: [], comet: [], dots: { label:0, cap:0, base:0, left:0, right:0 }, dotPop: null, dotWarn: -9 };
+  introUntil = sessionCount ? 0 : now() + 2.5;   // the first bottle: say once where to aim
   gPrev = null; bot.conf = 0; bot.cx = 0; bot.W = 0; det.box = null; det.at = 0; det.alt = null;
   if (mode==='demo'){ demoIdx = demoIdx % DEMO.length; cam.x = -vw*1.05; cam.y = vh*0.03; camGoal = {x:0,y:0}; }
 }
@@ -498,7 +517,8 @@ function demoZoom(t){ const zl = clamp(0.72*vw/(2*demoGeom().W), 1, 3);
     const n = S.net, g = S.demoZ ?? 0.75, want = n && n.M && t - n.lockT > 0.8 && n.dots.some(d => d.label && !d.done) ? zl*0.85 : 0.75;
     S.demoZ = g + clamp(want - g, -0.012, 0.012); return S.demoZ;
   }
-  return !S ? 1 : S.phase === 'label' ? zl : S.phase === 'back' ? Math.max(0.75, zl - (t - S.t0)*0.6) : 0.75; }
+  const zb = OUTLINE().h*0.9/demoGeom().H;
+  return !S ? 1 : S.phase === 'label' ? Math.min(zl, zb + Math.max(0, t - S.t0 - 0.6)*0.8) : zb; }
 function demoBox(t){
   if (Math.abs(cam.x) > vw*0.2) return null;
   const G = demoGeom(), z = demoZoom(t);
@@ -508,7 +528,7 @@ function demoBox(t){
 
 function startStep(kind){
   S.phase = kind; S.t0 = now(); S.hold = 0; S.cand = null; S.candSc = 0; S.sMax = 0; S.lastGrab = 0; S.lastSharp = 0; S.sc = 0;
-  S.ok = false; S.steadyOk = false; S.sharpOk = false;
+  S.ok = false; S.steadyOk = false; S.sharpOk = false; S.stuckAt = 0;
 }
 // Is the bottle where this step wants it? Returns [ok, words to show].
 function placeCheck(kind){
@@ -536,7 +556,9 @@ function placeCheck(kind){
   // a whole bottle is clearly taller than it is wide; if the model keeps seeing only part of it,
   // after a while go by the cut-out check instead
   const shaped = hgt >= 1.6*(b.x1 - b.x0) || (now() - S.t0 > 6 && w < 0.5);
-  return [inside && shaped, inside && shaped ? 'Hold still' : 'Pull back slowly'];
+  const big = hgt >= OUTLINE().h*0.5;   // about the size of the outline, so the picture is sharp
+  if (inside && shaped && !big) return [false, 'Closer'];
+  return [inside && shaped, inside && shaped ? 'Hold still' : 'Step back'];
 }
 // One step: wait until the bottle is placed, still and sharp, keeping the sharpest moment.
 function stepAim(t, dt, kind){
@@ -557,7 +579,7 @@ function stepAim(t, dt, kind){
   // The same words in the same order on every scan, so the movement becomes a habit:
   // fill the screen with the label, hold still; pull back slowly, hold still.
   if (placed && !S.steadyOk) S.dotWarn = t;
-  hint(placed ? (S.steadyOk ? 'Hold still' : 'Slower') : kind === 'label' ? 'Fill the screen with the label' : det.box ? 'Get the whole bottle in view' : 'Point at a bottle');
+  hint(placed ? (S.steadyOk ? 'Hold still' : 'Slower') : kind === 'label' ? (words === 'Back a little' ? 'Back a little' : 'Move closer') : det.box ? words : 'Line up the bottle');
   return S.hold >= (kind === 'label' ? HOLD*1.4 : HOLD) && S.cand;
 }
 
@@ -583,8 +605,17 @@ function verifyWhole(shot){
     v.res = res;
     if (b.top <= e) v.why = 'cap'; else if (b.bot >= 1-e) v.why = 'base'; else if (b.left <= e || b.right >= 1-e) v.why = 'side';
     else if (res.raw && res.raw.asym > 0.6) v.why = 'shape';   // the outline took in something beside the bottle: one more go
+    else if (!hasNeck(res.prof)) v.why = 'cap';   // no narrow neck on top: the cap or neck is missing
     v.state = v.why ? 'bad' : 'ok';
   }).catch(err => { if (S.verify === v){ v.state = 'error'; v.err = String(err && err.message || err); } });
+}
+
+// A whole bottle narrows to a neck: rows in the top third at most 45% of the widest, 6% of the height or more.
+function hasNeck(prof){
+  const hw = prof && prof.hw; if (!hw || !hw.length) return true;
+  const mx = Math.max(...hw), n = Math.round(hw.length * 0.35);
+  let k = 0; for (let i = 0; i < n; i++) if (hw[i] > 0 && hw[i] <= mx * 0.45) k++;
+  return k / hw.length >= 0.06;
 }
 
 // If the cut-out check found the cap or base cut off, only the step back needs doing again, a little further.
@@ -594,7 +625,7 @@ function retakeIfBad(){
   if ((S.tries = (S.tries || 0) + 1) > 2){ v.state = 'ok'; return false; } // asked twice: keep the best there is
   if (v.why === 'base') S.tightBot = (S.tightBot||0) + 1; else if (v.why !== 'shape') S.tight = (S.tight||0) + 1;
   S.retake = v.why;   // no new words: it just asks for a little more pulling back
-  S.whole = null; S.sides = []; S.verify = null; dotsReset(['cap', 'base', 'left', 'right']); buzz([30,60,30]); startStep('back');
+  S.whole = null; S.label = null; S.sides = []; S.verify = null; dotsReset(['cap', 'base', 'left', 'right', 'label']); buzz([30,60,30]); startStep('back');
   return true;
 }
 
@@ -969,15 +1000,16 @@ function step(t, dt){
     if (stepNet(t, dt)){ verifyWhole(S.whole); S.phase = 'check'; S.t0 = t; clink(false); buzz(10); }
   }
   else if (S.phase === 'label'){
-    if (stepAim(t, dt, 'label')){ S.label = S.cand; dotDone('label'); clink(false); buzz(10); S.burst = t; startStep('back'); }
+    if (retakeIfBad()) {}
+    else if (stepAim(t, dt, 'label')){ S.label = S.cand; dotDone('label'); clink(false); buzz(10); S.burst = t; S.phase = 'check'; S.t0 = t; }
   }
   else if (S.phase === 'back'){
     if (stepAim(t, dt, 'whole')){
       S.whole = S.cand; S.whole.box = det.box ? { ...det.box } : null; sideRef(S.whole);
       clink(false); buzz(10); S.burst = t; verifyWhole(S.whole); S.retake = ''; S.sides = [];
       dotDone('cap'); dotDone('base');
-      // the cut-out check runs while you move round the bottle
-      startSide();
+      // step 2, the label close up; the cut-out check runs meanwhile
+      startStep('label'); S.stepIn = t;
     }
   }
   else if (S.phase === 'side'){
@@ -1172,39 +1204,46 @@ function drawPour(t, G, k, dt){
 // The aiming cues: the dot to put the crosshair on, and two bars showing how wide the bottle should look.
 // Corner brackets round the bottle the model sees: amber while it isn't placed yet, green when it is.
 // In the pull-back step, arrows at the screen's corners point inward.
+// The one target: a ring in the middle. Nothing else is drawn on the bottle.
 function drawCues(t){
-  const R = RET(), b = det.box, ok = S.ok, col = ok ? 'rgb(120,220,140)' : S.phase === 'side' ? 'rgba(246,231,200,.7)' : 'rgb(232,163,61)';
-  cx2.globalAlpha = 1; cx2.globalCompositeOperation = 'source-over';
-  if (b){
-    const L = Math.min(34, (b.x1-b.x0)*0.3, (b.y1-b.y0)*0.3);
-    for (const [w, c] of [[8, 'rgba(0,0,0,.4)'], [4, col]]){
-      cx2.strokeStyle = c; cx2.lineWidth = w; cx2.lineCap = 'round'; cx2.lineJoin = 'round';
-      for (const [x, y, sx, sy] of [[b.x0,b.y0,1,1],[b.x1,b.y0,-1,1],[b.x0,b.y1,1,-1],[b.x1,b.y1,-1,-1]]){
-        const px = clamp(x, 6, vw-6), py = clamp(y, 6, vh-6);
-        cx2.beginPath(); cx2.moveTo(px, py + sy*L); cx2.lineTo(px, py); cx2.lineTo(px + sx*L, py); cx2.stroke();
+  const R = RET();
+  if (S.phase === 'side') drawTurnArrows(t);
+  const bt = t - S.burst;
+  if (bt >= 0 && bt < 0.5){ const e = easeOut(bt/0.5); cx2.strokeStyle = `rgba(120,220,140,${1-e})`; cx2.lineWidth = 4; cx2.beginPath(); cx2.arc(R.x, R.y, RING + e*80, 0, 7); cx2.stroke(); }
+}
+// Going round: an arrow each side of the ring for the way still to go. As you go round, the ring's side
+// fills green, and a tick replaces the arrow once that side's picture is taken.
+function drawTurnArrows(t){
+  const R = RET(), phi = S.sidePhi || 0;
+  cx2.save(); cx2.lineCap = 'round'; cx2.lineJoin = 'round';
+  for (const [id, sx] of [['left', -1], ['right', 1]]){
+    const done = S.dots[id] === 1, skip = S.dots[id] === 'skip';
+    if (skip) continue;
+    const x = R.x + sx*(RING + 34), y = R.y;
+    if (done){
+      cx2.fillStyle = '#78dc8c'; cx2.strokeStyle = 'rgba(0,0,0,.5)'; cx2.lineWidth = 3;
+      cx2.beginPath(); cx2.arc(x, y, 13, 0, 7); cx2.stroke(); cx2.fill();
+      cx2.strokeStyle = '#123'; cx2.lineWidth = 2.6; cx2.beginPath(); cx2.moveTo(x - 6, y); cx2.lineTo(x - 1.5, y + 5); cx2.lineTo(x + 6.5, y - 4.5); cx2.stroke();
+      continue;
+    }
+    // how far round towards this side (moving round to the left turns the bottle's left edge to you)
+    const toward = sx < 0 ? phi : -phi, p = clamp(toward/SIDE, 0, 1);
+    const slide = reduced ? 0 : ((t*0.9) % 1)*10;
+    for (const [w, c] of [[9, 'rgba(0,0,0,.45)'], [4.5, p >= 1 ? '#78dc8c' : 'rgba(246,231,200,.95)']]){
+      cx2.strokeStyle = c; cx2.lineWidth = w;
+      for (const k of [0, 1]){
+        const ax = x + sx*(k*12 + slide);
+        cx2.globalAlpha = k ? 0.55 : 1;
+        cx2.beginPath(); cx2.moveTo(ax - sx*7, y - 11); cx2.lineTo(ax + sx*3, y); cx2.lineTo(ax - sx*7, y + 11); cx2.stroke();
       }
+      cx2.globalAlpha = 1;
+    }
+    if (p > 0){   // the ring's own side fills as you go round
+      cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 6;
+      const mid = sx < 0 ? Math.PI : 0, half = p*Math.PI/2;
+      cx2.beginPath(); cx2.arc(R.x, R.y, RING, mid - half, mid + half); cx2.stroke();
     }
   }
-  if (S.phase === 'side' || S.phase === 'check') drawTurnMeter(t);
-  const bt = t - S.burst;
-  if (bt >= 0 && bt < 0.5){ const e = easeOut(bt/0.5); cx2.strokeStyle = `rgba(120,220,140,${1-e})`; cx2.lineWidth = 4; cx2.beginPath(); cx2.arc(R.x, R.y, 30 + e*80, 0, 7); cx2.stroke(); }
-}
-// Going round: one bar, a mark for where you are, and a tick at each end once that side's picture is taken.
-function drawTurnMeter(t){
-  const cx = vw/2, y = vh*0.84, half = Math.min(vw*0.34, 160), phi = S.sidePhi || 0;
-  cx2.save(); cx2.lineCap = 'round';
-  for (const [w, c] of [[12, 'rgba(0,0,0,.4)'], [5, 'rgba(246,231,200,.55)']]){ cx2.strokeStyle = c; cx2.lineWidth = w; cx2.beginPath(); cx2.moveTo(cx - half, y); cx2.lineTo(cx + half, y); cx2.stroke(); }
-  for (const [id, sx] of [['left', -1], ['right', 1]]){
-    const x = cx + sx*half, done = S.dots[id] === 1, p = clamp((S.sideHold?.[id] || 0)/SIDE_HOLD, 0, 1);
-    cx2.fillStyle = done ? '#78dc8c' : 'rgba(0,0,0,.45)'; cx2.strokeStyle = done ? 'rgba(0,0,0,.5)' : 'rgba(246,231,200,.9)'; cx2.lineWidth = 3;
-    cx2.beginPath(); cx2.arc(x, y, 13, 0, 7); cx2.fill(); cx2.stroke();
-    if (done){ cx2.strokeStyle = '#123'; cx2.lineWidth = 2.6; cx2.beginPath(); cx2.moveTo(x - 6, y); cx2.lineTo(x - 1.5, y + 5); cx2.lineTo(x + 6.5, y - 4.5); cx2.stroke(); }
-    else if (p > 0){ cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 5; cx2.beginPath(); cx2.arc(x, y, 19, -Math.PI/2, -Math.PI/2 + p*Math.PI*2); cx2.stroke(); }
-  }
-  // where you are now: moving round to the left moves the mark towards the left end
-  const mx = clamp(cx - phi/SIDE*half, cx - half, cx + half);
-  cx2.fillStyle = S.ok ? '#78dc8c' : '#f6e7c8'; cx2.strokeStyle = 'rgba(0,0,0,.5)'; cx2.lineWidth = 3;
-  cx2.beginPath(); cx2.arc(mx, y, 8, 0, 7); cx2.stroke(); cx2.fill();
   cx2.restore();
 }
 function sideRing(b){
@@ -1301,20 +1340,78 @@ function drawDotMap(t){
 }
 // The crosshair: fixed in the middle of the screen. Green when it's on the dot at the right distance;
 // the ring fills while you hold, and spins while the pictures are checked.
-function drawCrosshair(t){
-  const R = RET(), aiming = S.phase === 'back' || S.phase === 'label' || S.phase === 'side';
-  const on = aiming && S.ok, col = on ? '#78dc8c' : 'rgba(246,231,200,.95)';
-  const side = S.phase === 'side', f = aiming && !side ? clamp(S.hold/(S.phase === 'label' ? HOLD*1.4 : HOLD), 0, 1) : 0;
-  for (const [w, c] of [[8, 'rgba(0,0,0,.45)'], [3.5, col]]){
-    cx2.strokeStyle = c; cx2.lineWidth = w; cx2.lineCap = 'round';
-    cx2.beginPath(); cx2.arc(R.x, R.y, 30, 0, 7); cx2.stroke();
-    if (side) continue;
-    cx2.beginPath();
-    for (const [sx, sy] of [[1,0],[-1,0],[0,1],[0,-1]]){ cx2.moveTo(R.x + sx*38, R.y + sy*38); cx2.lineTo(R.x + sx*56, R.y + sy*56); cx2.moveTo(R.x + sx*8, R.y + sy*8); cx2.lineTo(R.x + sx*18, R.y + sy*18); }
+// Step 1's target: a bottle-shaped outline to line the bottle up with. Step 2's: a wide frame for the label.
+const OUTLINE = () => { const top = vh*0.12, h = Math.min(vh*0.66, vw*2.4); return { cx: vw/2, top, h, bw: h*0.17 }; };
+// half-width along the outline, top (0) to base (1), as a share of the body's half-width
+function outlineHW(f){
+  if (f < 0.08) return 0.36;                                  // cap
+  if (f < 0.28) return 0.30;                                  // neck
+  if (f < 0.42){ const u = (f - 0.28)/0.14; return 0.30 + 0.70*(1 - Math.pow(1 - u, 2)); }   // shoulders
+  return 1;                                                   // body
+}
+function outlinePath(ctx, O){
+  const N = 60, pts = [];
+  for (let i = 0; i <= N; i++){ const f = i/N; pts.push([O.bw*outlineHW(f), O.top + f*O.h]); }
+  const rc = O.bw*0.18;
+  ctx.beginPath(); ctx.moveTo(O.cx - pts[0][0], pts[0][1]);
+  for (const [x, y] of pts) ctx.lineTo(O.cx + x, y === O.top + O.h ? y - rc : y);
+  ctx.quadraticCurveTo(O.cx + O.bw, O.top + O.h, O.cx + O.bw - rc, O.top + O.h);
+  ctx.lineTo(O.cx - O.bw + rc, O.top + O.h);
+  ctx.quadraticCurveTo(O.cx - O.bw, O.top + O.h, O.cx - O.bw, O.top + O.h - rc);
+  for (let i = pts.length - 2; i >= 0; i--) ctx.lineTo(O.cx - pts[i][0], pts[i][1]);
+  ctx.closePath();
+}
+function dimOutside(path){
+  cx2.save(); cx2.beginPath(); cx2.rect(0, 0, vw, vh); path(); cx2.fillStyle = 'rgba(0,0,0,.38)'; cx2.fill('evenodd'); cx2.restore();
+}
+function drawBottleGuide(t){
+  const O = OUTLINE(), on = S.ok, f = clamp(S.hold/HOLD, 0, 1);
+  const pulse = det.box || reduced ? 0 : 0.5 + 0.5*Math.sin(t*3);
+  dimOutside(() => outlinePath(cx2, O));
+  cx2.save(); cx2.lineJoin = 'round';
+  outlinePath(cx2, O);
+  cx2.setLineDash(on ? [] : [14, 9]);
+  for (const [w, c] of [[8, 'rgba(0,0,0,.45)'], [3.5, on ? '#78dc8c' : `rgba(246,231,200,${0.75 + 0.25*pulse})`]]){ cx2.strokeStyle = c; cx2.lineWidth = w; cx2.stroke(); }
+  if (f > 0){   // fills up from the base while you hold still, like a pour
+    cx2.setLineDash([]); cx2.save(); cx2.beginPath(); cx2.rect(0, O.top + O.h*(1 - f) - 4, vw, O.h*f + 12); cx2.clip();
+    outlinePath(cx2, O); cx2.fillStyle = 'rgba(120,220,140,.22)'; cx2.fill(); cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 6; cx2.stroke(); cx2.restore();
+  }
+  cx2.restore();
+}
+function labelRect(){ const w = vw*0.88, h = Math.min(vh*0.42, w*1.15), c = RET(); return { x: c.x - w/2, y: c.y - h/2, w, h, r: 18 }; }
+function rrect(ctx, r){ ctx.beginPath(); ctx.roundRect ? ctx.roundRect(r.x, r.y, r.w, r.h, r.r) : ctx.rect(r.x, r.y, r.w, r.h); }
+function drawLabelFrame(t){
+  const L = labelRect(), on = S.phase === 'label' && S.ok, f = S.phase === 'label' ? clamp(S.hold/(HOLD*1.4), 0, 1) : 1;
+  dimOutside(() => rrect(cx2, L));
+  cx2.save(); cx2.lineCap = 'round';
+  const col = on || S.phase === 'check' ? '#78dc8c' : 'rgba(246,231,200,.95)', k = Math.min(46, L.w*0.16);
+  for (const [w, c] of [[9, 'rgba(0,0,0,.45)'], [4.5, col]]){
+    cx2.strokeStyle = c; cx2.lineWidth = w; cx2.beginPath();
+    for (const [x, y, sx, sy] of [[L.x, L.y, 1, 1], [L.x + L.w, L.y, -1, 1], [L.x, L.y + L.h, 1, -1], [L.x + L.w, L.y + L.h, -1, -1]]){
+      cx2.moveTo(x, y + sy*k); cx2.lineTo(x, y + sy*L.r*0.4); cx2.quadraticCurveTo(x, y, x + sx*L.r*0.4, y); cx2.lineTo(x + sx*k, y);
+    }
     cx2.stroke();
   }
-  if (f > 0){ cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 6; cx2.beginPath(); cx2.arc(R.x, R.y, 30, -Math.PI/2, -Math.PI/2 + f*Math.PI*2); cx2.stroke(); }
-  if (S.phase === 'check'){ const a = t*5; cx2.strokeStyle = '#e8a33d'; cx2.lineWidth = 6; cx2.beginPath(); cx2.arc(R.x, R.y, 30, a, a + 1.6); cx2.stroke(); }
+  if (f > 0 && f < 1){ cx2.save(); rrect(cx2, L); cx2.clip(); cx2.fillStyle = 'rgba(120,220,140,.16)'; cx2.fillRect(L.x, L.y + L.h*(1 - f), L.w, L.h*f); cx2.restore(); }
+  if (S.phase === 'check'){ const R = RET(), a = t*5; cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 6; cx2.beginPath(); cx2.arc(R.x, R.y, 26, a, a + 1.6); cx2.stroke(); }
+  cx2.restore();
+}
+const RING = 34;
+function drawCrosshair(t){
+  if (S.phase === 'back') return drawBottleGuide(t);
+  if (S.phase === 'label' || S.phase === 'check') return drawLabelFrame(t);
+  const R = RET(), aiming = S.phase === 'back' || S.phase === 'label' || S.phase === 'side';
+  const side = S.phase === 'side', found = !!det.box || mode === 'demo';
+  const pulse = found || reduced ? 0 : 0.5 + 0.5*Math.sin(t*3);
+  const col = aiming && S.ok ? '#78dc8c' : 'rgba(246,231,200,.95)';
+  const f = aiming && !side ? clamp(S.hold/(S.phase === 'label' ? HOLD*1.4 : HOLD), 0, 1) : 0;
+  const r = RING + pulse*4;
+  for (const [w, c] of [[9, 'rgba(0,0,0,.45)'], [4, col]]){
+    cx2.strokeStyle = c; cx2.lineWidth = w; cx2.beginPath(); cx2.arc(R.x, R.y, r, 0, 7); cx2.stroke();
+  }
+  cx2.fillStyle = col; cx2.beginPath(); cx2.arc(R.x, R.y, 4, 0, 7); cx2.fill();
+  if (f > 0){ cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 7; cx2.lineCap = 'round'; cx2.beginPath(); cx2.arc(R.x, R.y, RING, -Math.PI/2, -Math.PI/2 + f*Math.PI*2); cx2.stroke(); }
+  if (S.phase === 'check'){ const a = t*5; cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 6; cx2.beginPath(); cx2.arc(R.x, R.y, RING, a, a + 1.6); cx2.stroke(); }
 }
 function drawSweep(G){
   const e = ease(S.sweep), y = 0.02 + e*G.shape.guideTop, a = 1 - Math.max(0, S.sweep-0.85)/0.15;
@@ -1395,6 +1492,7 @@ function frame(){
     else if (S.phase === 'label' || S.phase === 'back' || S.phase === 'side' || S.phase === 'check') drawCues(t);
     if (S.phase === 'done'){ const bt = t - S.burst; if (bt >= 0 && bt < 0.5){ const R = RET(), e = easeOut(bt/0.5); cx2.strokeStyle = `rgba(120,220,140,${1-e})`; cx2.lineWidth = 4; cx2.beginPath(); cx2.arc(R.x, R.y, 30 + e*80, 0, 7); cx2.stroke(); } }
     if (S.phase !== 'done' && S.phase !== 'next' && S.phase !== 'net' && !(S.phase === 'check' && S.net)) drawCrosshair(t);
+    hintTick(t); stepTick();
     if (debugOn) drawDebug(t);
   }
   requestAnimationFrame(frame);

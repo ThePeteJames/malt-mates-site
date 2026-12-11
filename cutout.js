@@ -3,7 +3,7 @@
    window.MMCutout.run(onDone)  onDone(rec) is called after each bottle is re-cut. */
 (() => {
   "use strict";
-  const VERSION = 5, MAX_TRIES = 3, JOB_MS = 120000;
+  const VERSION = 6, MAX_TRIES = 3, JOB_MS = 120000;
   let worker = null, workerTried = false, seq = 0, running = false, again = false;
   const waiting = new Map();
 
@@ -164,8 +164,9 @@
   async function cutCanvas(canvas, kp, maxH = 1600) {
     const w = canvas.width, h = canvas.height;
     const rgba = canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
-    // quick: the first model only. The saved bottle is marked so the shelf finishes it (neck and cap) after the scan.
-    const job = { rgba, w, h, kp, alpha: null, maxH, crown: false };
+    // both models, so the check sees the neck and cap (it runs while the phone moves round the bottle).
+    // The saved bottle is still marked so the shelf redoes it bigger after the scan.
+    const job = { rgba, w, h, kp, alpha: null, maxH, crown: maxH > 64 };
     let out;
     try { out = await inWorker(job); }
     catch (e1) { out = await onPage(job); }
