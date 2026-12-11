@@ -19,7 +19,7 @@ function segmenter() {
 }
 
 // rgba: Uint8ClampedArray (w x h). kp: {x, y} 0..1 on the bottle. alpha: optional kept transparency.
-export async function cutout({ rgba, w, h, kp, alpha }) {
+export async function cutout({ rgba, w, h, kp, alpha, maxH }) {
   const seg = await segmenter();
   const img = new ImageData(new Uint8ClampedArray(rgba), w, h);
   let mask = null, mw = 0, mh = 0;
@@ -30,5 +30,5 @@ export async function cutout({ rgba, w, h, kp, alpha }) {
     mask = new Float32Array(m.getAsFloat32Array());
   });
   if (!mask) throw new Error('the model gave no outline');
-  return finish({ rgba, w, h, mask, mw, mh, kp, alpha });
+  return finish({ rgba, w, h, mask, mw, mh, kp, alpha, maxH: maxH || 900 });
 }

@@ -597,3 +597,20 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 .mm-sheet-actions .primary { background: var(--teal-deep); border-color: var(--teal-deep); color: #fff; }
 @media (prefers-reduced-motion: reduce) { .mm-sheet, .mm-detail-scrim { transition: none; } }
 .mm-sheet .mm-cut { color: var(--teal-deep); }
+
+/* the label close-up */
+.mm-label-btn { display: flex; align-items: center; gap: .6rem; margin-top: .2rem; padding: .35rem .8rem .35rem .35rem;
+  border: 1px solid rgba(29, 27, 24, .18); border-radius: 14px; background: transparent; color: var(--ink);
+  font-family: var(--brand-sans); font-weight: 600; font-size: .9rem; cursor: pointer; }
+.mm-label-btn[hidden] { display: none; }
+.mm-sheet .mm-label-btn img { height: 64px; width: auto; max-width: 120px; border-radius: 8px; object-fit: cover; }
+.mm-sheet.has-label > img { height: min(40dvh, 360px); }
+.mm-labelview { position: fixed; inset: 0; z-index: 70; background: #0e0b08; display: flex; flex-direction: column; }
+.mm-labelview[hidden] { display: none; }
+.mm-labelview-scroll { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; display: grid; place-items: center; }
+.mm-labelview-scroll img { width: 100%; height: auto; display: block; }
+.mm-labelview.zoom .mm-labelview-scroll { display: block; }
+.mm-labelview.zoom .mm-labelview-scroll img { width: 260%; max-width: none; }
+.mm-labelview-tip { margin: 0; padding: .6rem 1rem calc(.8rem + var(--safe-bottom)); text-align: center; color: #c9b48e; font-size: .8rem; }
+.mm-labelview-close { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 10px); right: 12px; width: 40px; height: 40px;
+  border-radius: 50%; border: 0; background: rgba(0,0,0,.55); color: #f6e7c8; font-size: 24px; line-height: 1; cursor: pointer; }

@@ -53,10 +53,16 @@
     </button>
   </div>
 
+  <div class="mm-labelview" id="labelview" hidden role="dialog" aria-modal="true" aria-label="The label">
+    <div class="mm-labelview-scroll" id="labelview-scroll"><img id="labelview-img" alt="The bottle's label, close up"></div>
+    <p class="mm-labelview-tip">Tap to zoom in or out</p>
+    <button type="button" class="mm-labelview-close" id="labelview-close" aria-label="Close">×</button>
+  </div>
   <div class="mm-detail" id="detail" hidden role="dialog" aria-modal="true" aria-labelledby="detail-title">
     <div class="mm-detail-scrim" id="detail-scrim"></div>
     <div class="mm-sheet">
       <img id="detail-img" alt="">
+      <button type="button" class="mm-label-btn" id="detail-label" hidden aria-label="Read the label"><img alt=""><span>Read the label</span></button>
       <h2 id="detail-title"></h2>
       <p id="detail-sub"></p>
       <p class="mm-note mm-cut" id="detail-cut" hidden></p>

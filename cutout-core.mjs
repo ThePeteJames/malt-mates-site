@@ -110,8 +110,10 @@ export function finish({ rgba, w, h, mask, mw, mh, kp = { x: 0.5, y: 0.55 }, alp
 
   // 3. Lean: fit a line through the middle of the bottle's body (its sides are parallel), and stand
   //    the bottle up straight if it leans a little.
-  let m00 = 0, m10 = 0, m01 = 0, top = h, bot = -1;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (body[y * w + x]) { m00++; m10 += x; m01 += y; if (y < top) top = y; if (y > bot) bot = y; }
+  let m00 = 0, m10 = 0, m01 = 0, top = h, bot = -1, lft = w, rgt = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (body[y * w + x]) { m00++; m10 += x; m01 += y; if (y < top) top = y; if (y > bot) bot = y; if (x < lft) lft = x; if (x > rgt) rgt = x; }
+  // where the bottle sits in the picture, so the scanner can tell if its cap or base was cut off
+  const box = { top: top / h, bot: (bot + 1) / h, left: lft / w, right: (rgt + 1) / w, area: m00 / (w * h) };
   const cx = m10 / m00, cy = m01 / m00;
   let ly = 0, lx = 0, lyy = 0, lxy = 0, k = 0;
   for (let y = Math.round(top + (bot - top) * 0.4); y <= Math.round(top + (bot - top) * 0.92); y++) {
@@ -178,7 +180,7 @@ export function finish({ rgba, w, h, mask, mw, mh, kp = { x: 0.5, y: 0.55 }, alp
     out[o] = l + (r - l) * 1.1; out[o + 1] = l + (g - l) * 1.1; out[o + 2] = l + (b - l) * 1.1;
     out[o + 3] = al * 255;
   }
-  return { rgba: out, w: ow, h: oh, angle };
+  return { rgba: out, w: ow, h: oh, angle, box };
 }
 
 function isEdge(bin, w, h, i) {

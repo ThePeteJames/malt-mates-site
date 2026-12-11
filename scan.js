@@ -97,8 +97,14 @@ async function startCamera(){
   stopVideo();
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('nocam');
   if (!stream || !stream.active){
+    // ask for the camera's best picture (4K on recent iPhones), so the label's small print is readable
     stream = await navigator.mediaDevices.getUserMedia({ audio:false,
-      video:{ facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080} } });
+      video:{ facingMode:{ideal:'environment'}, width:{ideal:3840}, height:{ideal:2160}, frameRate:{ideal:30} } });
+    try {
+      const tr = stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : null, st = tr.getSettings();
+      const long = Math.max(st.width||0, st.height||0), capLong = cap && cap.width && cap.height ? Math.max(cap.width.max||0, cap.height.max||0) : 0;
+      if (capLong > long && long < 1920) await tr.applyConstraints({ width:{ideal: Math.min(3840, cap.width.max)}, height:{ideal: Math.min(3840, cap.height.max)} });
+    } catch(e){}
   }
   video = document.createElement('video');
   video.setAttribute('playsinline',''); video.muted = true; video.autoplay = true;
@@ -310,7 +316,7 @@ function sidesIn(g, y0, y1, c0){
     return bx;
   };
   const L = walk(-1), R = walk(1);
-  return { L, R, ok: L != null && R != null && R - L > EW*0.12 && R - L < EW*0.75 && ref > (y1-y0)*5 };
+  return { L, R, ok: L != null && R != null && R - L > EW*0.12 && R - L < EW*0.96 && ref > (y1-y0)*5 };
 }
 function findSides(t){
   if (mode==='demo' || !video || t - lastEdges < 1/8) return; lastEdges = t;
@@ -356,6 +362,21 @@ function cropAround(f){
   return { canvas: o, kp: { x: clamp((bx-sl)/(sr-sl), .05, .95), y: clamp((by-G.H*LABEL_MID-st)/(sb-st), .05, .95) } };
 }
 const toJpeg = (cv, q=0.88) => new Promise(res => cv.toBlob(b => res(b), 'image/jpeg', q));
+// Camera pixels per screen point: how much more detail the camera has than the screen shows.
+function nativeScale(){
+  if (mode==='demo') return 2;
+  const [sw,sh] = srcDims(); if (!sw) return dpr;
+  const odd = mode==='camera' && rot % 2 !== 0, ew = odd?sh:sw, eh = odd?sw:sh;
+  return 1/Math.max(vw/ew, vh/eh);
+}
+// Part of the view (r in screen points), straight from the camera at its own resolution (at most maxPx on the long side).
+function grabView(r, maxPx){
+  const k = Math.min(nativeScale(), maxPx/Math.max(r.w, r.h));
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(r.w*k)); c.height = Math.max(1, Math.round(r.h*k));
+  const tc = c.getContext('2d', { willReadFrequently:true }); tc.setTransform(k,0,0,k,-r.x*k,-r.y*k);
+  if (mode==='demo') drawDemoScene(tc, now()); else { const [sw,sh] = srcDims(); if (sw) drawCover(tc, video, sw, sh, vw, vh, mode==='camera'?rot:0); }
+  return c;
+}
 
 /* ---------- the scan ---------- */
 const RET = () => ({ x: vw/2, y: vh*0.47 });
@@ -373,7 +394,8 @@ function newGeom(found){
 function resetScan(){
   S = { phase:'search', t0: now(), G:null, lock:0, targets:[], next:0, fill:0, fillShown:0, rotPh:0,
         steadyFor:0, movedSince:0, doneAt:0, sweep:0, glareHint:0, blurHint:0, track:{x:0,y:0}, shown:{x:0,y:0},
-        hold:0, best:null, bestScore:0, lastSnap:0, yaw:0, yawFrom:'', views:[], top:null, x0:0, y0:0,
+        hold:0, cand:null, candSc:0, sc:0, sMax:0, whole:null, label:null, verify:null, tight:0, retake:'', f:null, sz:null,
+        on:false, sizeOk:false, steadyOk:false, sharpOk:false, lostFor:0, burst:-9,
         bubbles: Array.from({length: reduced?12:34}, ()=>({ x:rand(-1,1), y:Math.random(), s:rand(.4,1), w:rand(0,6.28) })),
         pour: [], comet: [] };
   gPrev = null; bot.conf = 0; bot.cx = 0; bot.W = 0;
@@ -405,87 +427,174 @@ function analyse(t){
 }
 
 /* ---------- state machine ----------
-   search -> lock -> guide -> done -> next.
-   In guide there is one glowing dot at a time; move the crosshair onto it and hold, and it jumps to the next:
-   1 the middle of the label (it sits higher or lower while the phone is tipped, so it only lines up when the
-     phone faces the label level: that picture goes on the shelf), 2 and 3 the label's left and right sides,
-   4 the neck. The dots get easier to hit the longer one takes, so a scan never gets stuck. */
-const PX_PER_DEG = () => vh*0.011;
-function targetPos(G, tg){
-  const p = project(G, tg.y, tg.th, 1.18);
-  if (tg.kind === 'front'){
-    const pt = pitch();
-    if (pt != null){ const e = Math.sign(pt)*Math.max(0, Math.abs(pt) - 8); p.y = clamp(p.y + e*PX_PER_DEG(), vh*0.12, vh*0.85); }
+   search -> lock -> whole -> label -> check -> done -> next.
+   whole: step back until the whole bottle fits, crosshair on the dot, hold: the sharpest steady moment is kept
+          at the camera's full resolution and cut out straight away to check the cap and base are both in.
+   label: come closer until the label fills the view, crosshair on the dot, hold: the sharpest steady close-up.
+   check: wait for the cut-out's answer. If the cap or base was cut off, back to whole (only that step).
+   Nothing says "Got it" until both pictures have passed. */
+// How wide the bottle should look (its full width as a share of the screen's width) for each step.
+function sizeFor(kind){
+  if (kind === 'whole'){
+    let hi = clamp(0.19*vh/vw, 0.3, 0.42); if (S && S.tight) hi *= Math.pow(0.85, S.tight);
+    return { lo: hi*0.55, hi, aim: hi*0.8 };
   }
-  return p;
+  // close enough that the label is about 950 camera pixels across, so small print is readable
+  const across = vw*nativeScale(), lo = clamp(950/across, 0.48, 0.72);
+  return { lo, hi: Math.min(0.96, lo + 0.26), aim: lo + 0.1 };
 }
-function makeTargets(){
-  return [
-    { kind:'front', y: LABEL_MID, th: 0,     dwellNeed: 0.6 },
-    { kind:'side',  y: LABEL_MID, th: -1.0,  dwellNeed: 0.35 },
-    { kind:'side',  y: LABEL_MID, th: 1.0,   dwellNeed: 0.35 },
-    { kind:'neck',  y: 0.74,      th: 0,     dwellNeed: 0.35 }
-  ].map(t => ({ ...t, hit:0, dwell:0, burst:0, since:0 }));
+// The dot: on the bottle's middle line, at the crosshair's height, moved up or down while the phone is tipped.
+function aimPoint(){
+  const R = RET();
+  let x = mode==='demo' ? (S.G ? S.G.cx + S.shown.x : vw/2) : (bot.conf > 0.3 ? bot.cx : vw/2), y = R.y;
+  const pt = pitch();
+  if (pt != null){ const e = Math.sign(pt)*Math.max(0, Math.abs(pt) - 8); y = clamp(y + e*vh*0.011, vh*0.12, vh*0.85); }
+  return { x, y };
 }
-// how close the crosshair must get: generous, and more so the longer this dot has taken
-const reach = tg => Math.min(170, 48 + Math.max(0, now() - tg.since - 2.5)*28);
+const AIM_NEED = 0.55;     // seconds of steady, sharp aiming that a picture needs
+
+// Sharpness at the camera's own resolution: a small patch from the middle of the label, scored by how much
+// fine detail it has compared with its contrast. Only compared within one scan, so any label works.
+const SP = 128, spCv = document.createElement('canvas'), spCtx = spCv.getContext('2d', { willReadFrequently:true });
+spCv.width = SP; spCv.height = SP;
+function sharpNative(x, y){
+  if (mode==='demo') return 1;
+  const [sw,sh] = srcDims(); if (!sw) return 0;
+  const ks = nativeScale(), half = SP/2/ks;
+  spCtx.setTransform(ks,0,0,ks,-(x-half)*ks,-(y-half)*ks);
+  drawCover(spCtx, video, sw, sh, vw, vh, mode==='camera'?rot:0);
+  spCtx.setTransform(1,0,0,1,0,0);
+  const d = spCtx.getImageData(0,0,SP,SP).data, g = new Float32Array(SP*SP);
+  let m = 0;
+  for (let i=0,j=0;i<g.length;i++,j+=4){ g[i] = d[j]*0.3 + d[j+1]*0.59 + d[j+2]*0.11; m += g[i]; }
+  m /= g.length; let v = 0, lap = 0, n = 0;
+  for (let yy=1; yy<SP-1; yy++) for (let xx=1; xx<SP-1; xx++){
+    const i = yy*SP+xx, L = 4*g[i] - g[i-1] - g[i+1] - g[i-SP] - g[i+SP];
+    lap += L*L; v += (g[i]-m)*(g[i]-m); n++;
+  }
+  return Math.sqrt(lap/n) / (Math.sqrt(v/n) + 8);
+}
+
+// Where the bottle is on screen for the light that wraps it, from its detected sides.
+function followBottle(){
+  if (mode==='demo' || bot.conf < 0.3 || !S.G) return;
+  const G = S.G, W = bot.W, H = Math.min(W*G.shape.ratio, vh*0.95);
+  G.cx = lerp(G.cx, bot.cx, 0.3); G.W = lerp(G.W, W, 0.3); G.H = lerp(G.H, H, 0.3);
+  G.base = RET().y + G.H*LABEL_MID; G.tx = 0; G.ty = 0;
+  S.track.x = S.track.y = S.shown.x = S.shown.y = 0;
+}
+
+function startAim(kind){
+  S.phase = kind; S.t0 = now(); S.hold = 0; S.cand = null; S.candSc = 0; S.sMax = 0; S.lastGrab = 0; S.lastSharp = 0; S.sc = 0;
+  S.on = false; S.sizeOk = false; S.steadyOk = false; S.sharpOk = false;
+}
+// One step of aiming at the dot for the whole-bottle or label picture.
+function aimStep(t, dt, kind){
+  const R = RET(), sz = sizeFor(kind), seen = mode==='demo' || bot.conf > 0.4;
+  const f = mode==='demo' ? sz.aim : (seen ? 2*bot.W/vw : null);
+  const p = aimPoint(), d = Math.hypot(p.x - R.x, p.y - R.y);
+  const reachPx = Math.min(120, 56 + Math.max(0, t - S.t0 - 3)*20);
+  S.f = f; S.sz = sz;
+  S.on = seen && d < reachPx;
+  S.sizeOk = f != null && f >= sz.lo && f <= sz.hi;
+  S.steadyOk = mode==='demo' || (vis.moving < 0.9 && vis.diff < 10);
+  // sharpness, measured about 12 times a second while everything else is right
+  if (S.on && S.sizeOk && t - S.lastSharp > 0.08){
+    S.lastSharp = t; S.sc = sharpNative(R.x, R.y);
+    S.sMax = Math.max(S.sMax*Math.pow(0.97, (t - (S.sMaxT||t))), S.sc); S.sMaxT = t;
+  }
+  S.sharpOk = S.sc >= S.sMax*0.85 && S.sc > 0;
+  const good = S.on && S.sizeOk && S.steadyOk && S.sharpOk;
+  if (good){
+    S.hold += dt;
+    // keep the sharpest steady moment, at the camera's full resolution
+    if ((!S.cand || S.sc > S.candSc*1.02) && t - S.lastGrab > 0.15){ S.cand = grabShot(kind); S.candSc = S.sc; S.lastGrab = t; }
+  } else S.hold = Math.max(0, S.hold - dt*1.5);
+  // the words: the one thing to fix next
+  let h;
+  if (!seen) h = 'Find the bottle';
+  else if (!S.sizeOk) h = f > sz.hi ? (kind==='whole' ? (S.retake || 'Step back') : 'Bit further') : (kind==='whole' ? 'Closer' : 'Closer to the label');
+  else if (!S.on) h = 'Move to the dot';
+  else if (!S.steadyOk) h = 'Hold still';
+  else if (!S.sharpOk) h = 'Focusing';
+  else h = 'Hold';
+  const p0 = pitch(); if (seen && S.sizeOk && p0 != null && Math.abs(p0) > 25) h = 'Hold upright';
+  if (S.retake && t - S.t0 < 1.6) h = S.retake;
+  hint(h);
+  return S.hold >= AIM_NEED && S.cand;
+}
+
+// A picture straight from the camera at its full resolution: for the whole bottle, a tall strip the full
+// height of the view around it; for the label, a close crop round the label.
+function grabShot(kind){
+  const R = RET(), cx = mode==='demo' ? (S.G.cx + S.shown.x) : (bot.conf > 0.3 ? bot.cx : vw/2);
+  const W = mode==='demo' ? S.G.W : Math.max(bot.W, vw*0.08);
+  let r;
+  if (kind === 'whole'){ const half = Math.max(W*1.9, vw*0.22); r = { x: cx-half, y: 0, w: half*2, h: vh }; }
+  else { const half = W*1.12; r = { x: cx-half, y: R.y - vh*0.36, w: half*2, h: vh*0.72 }; }
+  r.x = clamp(r.x, 0, vw - 10); r.w = Math.min(r.w, vw - r.x); r.y = clamp(r.y, 0, vh - 10); r.h = Math.min(r.h, vh - r.y);
+  const c = grabView(r, kind === 'whole' ? 2000 : 3000);
+  return { c, r, kp: { x: clamp((cx - r.x)/r.w, .05, .95), y: clamp((R.y - r.y)/r.h, .05, .95) } };
+}
+
+// Cut the whole-bottle picture out now, and check the cap and base are both inside it.
+function verifyWhole(shot){
+  const v = { state:'pending', t: now() }; S.verify = v;
+  if (mode==='demo' || !window.MMCutout?.cutCanvas){ v.state = mode==='demo' ? 'ok' : 'skip'; return; }
+  MMCutout.cutCanvas(shot.c, shot.kp, 1600).then(res => {
+    if (S.verify !== v) return;
+    const b = res.box || {}, e = 0.006;
+    v.res = res;
+    if (b.top <= e && b.bot >= 1-e) v.why = 'Fit the whole bottle';
+    else if (b.top <= e) v.why = 'Fit the cap in';
+    else if (b.bot >= 1-e) v.why = 'Fit the base in';
+    else if (b.left <= e || b.right >= 1-e) v.why = 'Fit the whole bottle';
+    v.state = v.why ? 'bad' : 'ok';
+  }).catch(err => { if (S.verify === v){ v.state = 'error'; v.err = String(err && err.message || err); } });
+}
 
 function step(t, dt){
   const R = RET();
   if (mode==='demo') demoDrive(t, dt);
-  else { analyse(t); if (S.phase==='search' || S.phase==='lock') findSides(t); }
+  else { analyse(t); if (S.phase !== 'done') findSides(t); }
   const steady = mode==='demo' ? (Math.hypot(cam.vx,cam.vy) < 40) : (vis.moving < 1.2 && vis.diff < 12);
   S.steadyFor = steady ? S.steadyFor + dt : 0;
   S.rotPh += dt * (reduced ? 0 : 0.35);
-  const r = turnRate(); if (r != null){ S.yaw += r*dt; S.yawFrom = 'motion'; }
+  if (S.phase === 'whole' || S.phase === 'label' || S.phase === 'check') followBottle();
   const G = S.G; if (G){ G.tx = S.shown.x; G.ty = S.shown.y; }
 
   if (S.phase === 'search'){
     hint(mode==='video' && !video ? 'Pick a video' : 'Find a bottle');
     const ready = mode==='demo' ? (t - S.t0 > 1.4 && Math.abs(cam.x) < vw*0.04)
-                                : ((S.steadyFor > 0.4 && t - S.t0 > 0.8) || t - S.t0 > 2.2);
+                                : ((bot.conf > 0.6 && S.steadyFor > 0.3 && t - S.t0 > 0.6) || (t - S.t0 > 2.5 && bot.conf > 0.3));
     if (ready){
       if (mode==='demo') lockOn(demoGeom());
-      else lockOn(newGeom(bot.conf > 0.5 ? { cx: bot.cx, W: bot.W } : (S._g ? findBottle(S._g) : null)));
+      else lockOn(newGeom({ cx: bot.cx, W: bot.W }));
     }
   }
   else if (S.phase === 'lock'){
     hint('Found it');
-    S.lock = clamp((t - S.t0)/0.8, 0, 1);
-    if (S.lock >= 1){ S.phase = 'guide'; S.t0 = t; S.targets = makeTargets(); S.next = 0; S.targets[0].since = t; S.yaw = 0; }
+    S.lock = clamp((t - S.t0)/0.6, 0, 1);
+    if (S.lock >= 1) startAim('whole');
   }
-  else if (S.phase === 'guide'){
-    const tg = S.targets[S.next];
-    if (tg){
-      const p = targetPos(G, tg), d = Math.hypot(p.x-R.x, p.y-R.y), on = d < reach(tg);
-      S.on = on;
-      if (on){
-        tg.dwell += dt;
-        // the front picture: keep the sharpest moment while the crosshair is on the dot
-        if (tg.kind === 'front'){
-          const score = mode==='demo' ? 1 : vis.sharp / (1 + Math.abs(pitch() || 0)/10);
-          if (!S.best || (score > S.bestScore*1.04 && t - S.lastSnap > 0.12)){ S.best = snap(); S.bestScore = score; S.lastSnap = t; }
-        }
-        if (tg.dwell >= tg.dwellNeed){
-          tg.hit = 1; tg.burst = t; clink(false); buzz(10);
-          if (tg.kind === 'side') S.views.push({ yaw: S.yawFrom === 'motion' ? Math.round(S.yaw) : Math.sign(tg.th)*20, f: snap() });
-          if (tg.kind === 'neck') S.top = snap();
-          S.next++; if (S.targets[S.next]) S.targets[S.next].since = t;
-        }
-      } else tg.dwell = Math.max(0, tg.dwell - dt*1.5);
-      // never get stuck: a dot that takes too long is collected anyway with the best picture so far
-      if (!tg.hit && t - tg.since > (tg.kind === 'front' ? 9 : 7)){
-        if (tg.kind === 'front' && !S.best) S.best = snap();
-        if (tg.kind === 'side') S.views.push({ yaw: S.yawFrom === 'motion' ? Math.round(S.yaw) : Math.sign(tg.th)*20, f: snap() });
-        if (tg.kind === 'neck') S.top = snap();
-        tg.hit = 1; tg.burst = t; tg.skipped = 1; S.next++; if (S.targets[S.next]) S.targets[S.next].since = t;
-      }
-      const p0 = pitch();
-      hint(S.next === 0 && p0 != null && Math.abs(p0) > 25 ? 'Hold upright' : on ? 'Hold' : 'Move to the dot');
+  else if (S.phase === 'whole'){
+    if (aimStep(t, dt, 'whole')){
+      S.whole = S.cand; clink(false); buzz(10); S.burst = t; verifyWhole(S.whole); S.retake = '';
+      S.label ? (S.phase = 'check', S.t0 = t) : startAim('label');
     }
-    S.fill = S.next / S.targets.length + (tg ? clamp(tg.dwell/tg.dwellNeed, 0, 1)/S.targets.length : 0);
-    if (mode!=='demo' && (Math.abs(S.track.x) > vw*1.2 || Math.abs(S.track.y) > vh*1.0)){ toast('Lost the bottle, starting again'); resetScan(); return; }
-    if (S.next >= S.targets.length && S.fillShown > 0.97){ S.phase = 'done'; S.t0 = t; S.doneAt = t; }
+  }
+  else if (S.phase === 'label'){
+    if (aimStep(t, dt, 'label')){ S.label = S.cand; clink(false); buzz(10); S.burst = t; S.phase = 'check'; S.t0 = t; }
+  }
+  else if (S.phase === 'check'){
+    const v = S.verify || { state:'skip' };
+    hint('Checking');
+    if (v.state === 'ok' || v.state === 'skip' || v.state === 'error' || t - v.t > 12){ S.phase = 'done'; S.t0 = t; S.doneAt = t; }
+    else if (v.state === 'bad'){
+      // only the whole-bottle picture needs taking again
+      S.tight = clamp((S.tight || 0) + (v.why === 'Closer' ? -1 : 1), -2, 3); S.retake = v.why; S.whole = null;
+      buzz([30,60,30]); startAim('whole');
+    }
   }
   else if (S.phase === 'done'){
     hint('Got it');
@@ -495,15 +604,23 @@ function step(t, dt){
   }
   else if (S.phase === 'next'){
     hint('Next bottle');
-    const moved = mode==='demo' ? cam.x > vw*0.92 : S.movedSince > vw*0.35;
-    if ((moved && t - S.t0 > 0.3) || (mode!=='demo' && t - S.t0 > 3)){
+    // wait for a different bottle: the view has moved on, or this bottle left the view and another came in
+    if (bot.conf < 0.3) S.sawGone = true;
+    const moved = mode==='demo' ? cam.x > vw*0.92 : (S.movedSince > vw*0.45 || (S.sawGone && bot.conf > 0.6));
+    if (moved && t - S.t0 > 0.6){
       if (mode==='demo'){ demoIdx = (demoIdx+1) % DEMO.length; demoGlare = 0; }
       resetScan(); S.t0 = t;
     }
   }
+  // the bottle went away for a while: start over
+  if ((S.phase === 'whole' || S.phase === 'label') && mode !== 'demo'){
+    S.lostFor = bot.conf < 0.2 ? (S.lostFor||0) + dt : 0;
+    if (S.lostFor > 3){ toast('Lost the bottle, starting again'); resetScan(); return; }
+  }
   // smooth the guide toward the tracked position (springy, never jittery)
   const k = 1 - Math.exp(-dt*14);
   S.shown.x += (S.track.x - S.shown.x)*k; S.shown.y += (S.track.y - S.shown.y)*k;
+  S.fill = S.phase === 'whole' ? 0.5*clamp(S.hold/AIM_NEED,0,1) : S.phase === 'label' ? 0.5 + 0.45*clamp(S.hold/AIM_NEED,0,1) : S.phase === 'check' || S.phase === 'done' ? 1 : S.fill;
   S.fillShown += (S.fill - S.fillShown) * (1 - Math.exp(-dt*3.2));
   if (demoGlare > 0) demoGlare = Math.max(0, demoGlare - dt*0.55);
 }
@@ -511,10 +628,8 @@ function step(t, dt){
 // pretend hand movement for the demo
 function demoDrive(t, dt){
   const R = RET();
-  if (S.phase === 'guide'){
-    const G = demoGeom(), tg = S.targets[S.next];
-    if (tg && t - tg.since > 0.35){ const p = targetPos(G, tg); camGoal.x = p.x - R.x; camGoal.y = p.y - R.y; }
-    else if (!tg){ camGoal.x = 0; camGoal.y = 0; }
+  if (S.phase === 'whole' || S.phase === 'label'){
+    if (t - S.t0 > 0.5){ const G = demoGeom(); camGoal.x = G.cx - R.x + (S.phase==='label' ? 0 : 0); camGoal.y = 0; }
   }
   else if (S.phase === 'next'){ camGoal.x = vw*1.1; }
   else if (S.phase !== 'done'){ camGoal.x = 0; camGoal.y = 0; }
@@ -532,7 +647,7 @@ function coverageAt(y, th){
   // how "scanned" this bit of the bottle is: rises with the amber fill line
   const fy = 0.02 + S.fillShown*0.92;
   let c = y < fy ? 1 : clamp(1 - (y - fy)/0.06, 0, 1);
-  for (const tg of S.targets) if (tg.hit){
+  for (const tg of (S.targets||[])) if (tg.hit){
     const dd = Math.hypot((y - tg.y)*3, Math.atan2(Math.sin(th - tg.th), Math.cos(th - tg.th)));
     c = Math.max(c, clamp(1 - dd/0.9, 0, 1)*0.85);
   }
@@ -675,58 +790,66 @@ function drawPour(t, G, k, dt){
   cx2.globalCompositeOperation = 'source-over'; cx2.globalAlpha = fadeMul;
 }
 
-function drawTargets(t, G){
-  const R = RET(), GREEN = '120,220,140';
-  cx2.globalCompositeOperation = 'lighter';
-  S.targets.forEach((tg, i) => {
-    const p = targetPos(G, tg);
-    if (tg.hit){
-      const bt = t - tg.burst;
-      if (bt < 0.6){ // a little burst when a dot is collected
-        const e = easeOut(bt/0.6);
-        for (let j=0;j<12;j++){ const a = j/12*Math.PI*2; dot(SP_AMBER, p.x+Math.cos(a)*e*44, p.y+Math.sin(a)*e*44, 9, 1-e); }
-        cx2.strokeStyle = `rgba(232,163,61,${1-e})`; cx2.lineWidth = 3; cx2.beginPath(); cx2.arc(p.x,p.y, 14+e*40, 0, 7); cx2.stroke();
+// The aiming cues: the dot to put the crosshair on, and two bars showing how wide the bottle should look.
+function drawAim(t){
+  const R = RET(), GREEN = '120,220,140', AMB = '232,163,61';
+  const p = aimPoint(), sz = S.sz || sizeFor(S.phase), on = S.on && S.sizeOk, col = on ? GREEN : AMB;
+  const pulse = reduced ? 0.5 : 0.5+0.5*Math.sin(t*4.5);
+  cx2.globalCompositeOperation = 'source-over';
+  // size bars: where the bottle's sides should be. The bottle's own sides show as thin lines with arrows.
+  if (S.f != null || mode==='demo'){
+    const half = sz.aim*vw/2, top = R.y - vh*0.2, bot2 = R.y + vh*0.2, ok = S.sizeOk;
+    for (const sx of [-1, 1]){
+      const x = p.x + sx*half;
+      for (const [w, c] of [[8, 'rgba(0,0,0,.4)'], [4, ok ? `rgba(${GREEN},.95)` : 'rgba(246,231,200,.9)']]){
+        cx2.strokeStyle = c; cx2.lineWidth = w; cx2.lineCap = 'round'; cx2.beginPath();
+        cx2.moveTo(x - sx*14, top); cx2.lineTo(x, top); cx2.lineTo(x, bot2); cx2.lineTo(x - sx*14, bot2); cx2.stroke();
       }
-      dot(SP_AMBER, p.x, p.y, 10, 0.7);
-      return;
-    }
-    if (i !== S.next) return;           // one dot at a time
-    const pulse = reduced ? 0.5 : 0.5+0.5*Math.sin(t*4.5), on = S.on, col = on ? GREEN : '232,163,61';
-    const f = clamp(tg.dwell/tg.dwellNeed, 0, 1);
-    dot(SP_AMBER, p.x, p.y, 34 + pulse*12, 0.9);
-    cx2.globalCompositeOperation = 'source-over';
-    // the target: a solid dot in a ring, easy to see on any picture
-    cx2.fillStyle = `rgba(${col},.95)`; cx2.beginPath(); cx2.arc(p.x, p.y, 11, 0, 7); cx2.fill();
-    cx2.strokeStyle = 'rgba(0,0,0,.35)'; cx2.lineWidth = 7; cx2.beginPath(); cx2.arc(p.x, p.y, 24 + pulse*4, 0, 7); cx2.stroke();
-    cx2.strokeStyle = `rgba(${col},.95)`; cx2.lineWidth = 3; cx2.beginPath(); cx2.arc(p.x, p.y, 24 + pulse*4, 0, 7); cx2.stroke();
-    cx2.globalCompositeOperation = 'lighter';
-    // a trail of light from the crosshair to the dot, so you know which way to move
-    const dx = p.x - R.x, dy = p.y - R.y, d = Math.hypot(dx,dy);
-    if (d > 70 && !reduced){
-      for (let c=0;c<3;c++){
-        const ph = ((t*1.1 + c/3) % 1);
-        for (let s=0;s<8;s++){
-          const u = clamp(ph - s*0.025, 0, 1), x = R.x + dx*u, y = R.y + dy*u;
-          dot(SP_AMBER, x, y, 7 - s*0.6, (1 - s/8)*0.8*Math.sin(u*Math.PI));
+      if (!ok && S.f != null && mode !== 'demo'){
+        const ex = bot.cx + sx*bot.W, dir = Math.sign(x - ex);   // which way the side has to move
+        cx2.strokeStyle = `rgba(${AMB},.9)`; cx2.lineWidth = 3; cx2.setLineDash([6,6]);
+        cx2.beginPath(); cx2.moveTo(ex, top + 20); cx2.lineTo(ex, bot2 - 20); cx2.stroke(); cx2.setLineDash([]);
+        if (Math.abs(x - ex) > 18){
+          const ay = R.y + vh*0.12, ax = ex + dir*(10 + (reduced?0:((t*40)%16)));
+          cx2.fillStyle = `rgba(${AMB},.95)`; cx2.strokeStyle = 'rgba(0,0,0,.4)'; cx2.lineWidth = 2;
+          cx2.beginPath(); cx2.moveTo(ax + dir*16, ay); cx2.lineTo(ax, ay - 11); cx2.lineTo(ax, ay + 11); cx2.closePath(); cx2.stroke(); cx2.fill();
         }
       }
     }
-    // a big arrow at the crosshair pointing to the dot when it's far
-    if (d > 110){
-      const ux = dx/d, uy = dy/d, ax = R.x + ux*58, ay = R.y + uy*58;
-      cx2.globalCompositeOperation = 'source-over';
-      cx2.fillStyle = 'rgba(232,163,61,.95)'; cx2.strokeStyle = 'rgba(0,0,0,.4)'; cx2.lineWidth = 3;
-      cx2.beginPath(); cx2.moveTo(ax + ux*18, ay + uy*18); cx2.lineTo(ax - uy*13, ay + ux*13); cx2.lineTo(ax + uy*13, ay - ux*13); cx2.closePath(); cx2.stroke(); cx2.fill();
-      cx2.globalCompositeOperation = 'lighter';
+  }
+  // the dot
+  cx2.globalCompositeOperation = 'lighter';
+  dot(SP_AMBER, p.x, p.y, 30 + pulse*10, 0.8);
+  cx2.globalCompositeOperation = 'source-over';
+  cx2.fillStyle = `rgba(${col},.95)`; cx2.beginPath(); cx2.arc(p.x, p.y, 10, 0, 7); cx2.fill();
+  cx2.strokeStyle = 'rgba(0,0,0,.35)'; cx2.lineWidth = 7; cx2.beginPath(); cx2.arc(p.x, p.y, 22 + pulse*4, 0, 7); cx2.stroke();
+  cx2.strokeStyle = `rgba(${col},.95)`; cx2.lineWidth = 3; cx2.beginPath(); cx2.arc(p.x, p.y, 22 + pulse*4, 0, 7); cx2.stroke();
+  // a trail of light and an arrow from the crosshair to the dot, when it's far
+  const dx = p.x - R.x, dy = p.y - R.y, d = Math.hypot(dx,dy);
+  cx2.globalCompositeOperation = 'lighter';
+  if (d > 70 && !reduced){
+    for (let c=0;c<3;c++){
+      const ph = ((t*1.1 + c/3) % 1);
+      for (let k=0;k<8;k++){ const u = clamp(ph - k*0.025, 0, 1); dot(SP_AMBER, R.x + dx*u, R.y + dy*u, 7 - k*0.6, (1 - k/8)*0.8*Math.sin(u*Math.PI)); }
     }
-    if (f > 0){ cx2.strokeStyle = `rgba(${GREEN},.95)`; cx2.lineWidth = 5; cx2.beginPath(); cx2.arc(p.x, p.y, 34, -Math.PI/2, -Math.PI/2 + f*Math.PI*2); cx2.stroke(); }
-  });
-  cx2.globalCompositeOperation = 'source-over'; cx2.globalAlpha = fadeMul;
+  }
+  cx2.globalCompositeOperation = 'source-over';
+  if (d > 100){
+    const ux = dx/d, uy = dy/d, ax = R.x + ux*64, ay = R.y + uy*64;
+    cx2.fillStyle = `rgba(${AMB},.95)`; cx2.strokeStyle = 'rgba(0,0,0,.4)'; cx2.lineWidth = 3;
+    cx2.beginPath(); cx2.moveTo(ax + ux*18, ay + uy*18); cx2.lineTo(ax - uy*13, ay + ux*13); cx2.lineTo(ax + uy*13, ay - ux*13); cx2.closePath(); cx2.stroke(); cx2.fill();
+  }
+  // a flash when a picture is taken
+  const bt = t - S.burst;
+  if (bt >= 0 && bt < 0.5){ const e = easeOut(bt/0.5); cx2.strokeStyle = `rgba(${GREEN},${1-e})`; cx2.lineWidth = 4; cx2.beginPath(); cx2.arc(R.x, R.y, 30 + e*70, 0, 7); cx2.stroke(); }
+  cx2.globalAlpha = fadeMul;
 }
-// The crosshair: fixed in the middle of the screen. Green when it's on the dot.
+// The crosshair: fixed in the middle of the screen. Green when it's on the dot at the right distance;
+// the ring fills while you hold, and spins while the pictures are checked.
 function drawCrosshair(t){
-  const R = RET(), on = S.on && S.phase === 'guide', col = on ? '#78dc8c' : 'rgba(246,231,200,.95)';
-  const tg = S.targets[S.next], f = tg ? clamp(tg.dwell/tg.dwellNeed, 0, 1) : 0;
+  const R = RET(), aiming = S.phase === 'whole' || S.phase === 'label';
+  const on = aiming && S.on && S.sizeOk, col = on ? '#78dc8c' : 'rgba(246,231,200,.95)';
+  const f = aiming ? clamp(S.hold/AIM_NEED, 0, 1) : 0;
   for (const [w, c] of [[8, 'rgba(0,0,0,.45)'], [3.5, col]]){
     cx2.strokeStyle = c; cx2.lineWidth = w; cx2.lineCap = 'round';
     cx2.beginPath(); cx2.arc(R.x, R.y, 30, 0, 7); cx2.stroke();
@@ -735,12 +858,7 @@ function drawCrosshair(t){
     cx2.stroke();
   }
   if (f > 0){ cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 6; cx2.beginPath(); cx2.arc(R.x, R.y, 30, -Math.PI/2, -Math.PI/2 + f*Math.PI*2); cx2.stroke(); }
-}
-function drawReticle(t, frac){
-  const R = RET(), tg = S.targets[S.next], dw = frac != null ? frac : tg ? clamp(tg.dwell/0.3, 0, 1) : 0;
-  cx2.strokeStyle = 'rgba(0,0,0,.35)'; cx2.lineWidth = 5; cx2.beginPath(); cx2.arc(R.x, R.y, 22, 0, 7); cx2.stroke();
-  cx2.strokeStyle = 'rgba(246,231,200,.95)'; cx2.lineWidth = 2; cx2.beginPath(); cx2.arc(R.x, R.y, 22, 0, 7); cx2.stroke();
-  if (dw > 0){ cx2.strokeStyle = '#e8a33d'; cx2.lineWidth = 4; cx2.beginPath(); cx2.arc(R.x, R.y, 22, -Math.PI/2, -Math.PI/2 + dw*Math.PI*2); cx2.stroke(); }
+  if (S.phase === 'check'){ const a = t*5; cx2.strokeStyle = '#e8a33d'; cx2.lineWidth = 6; cx2.beginPath(); cx2.arc(R.x, R.y, 30, a, a + 1.6); cx2.stroke(); }
 }
 function drawSweep(G){
   const e = ease(S.sweep), y = 0.02 + e*G.shape.guideTop, a = 1 - Math.max(0, S.sweep-0.85)/0.15;
@@ -754,26 +872,23 @@ function drawSweep(G){
 
 /* ---------- capture: the bottle flies onto the shelf ---------- */
 function capture(){
-  // the straight-on picture kept while you held still, not whatever the camera sees now
-  const f = S.best || snap(), G = f.G, k = f.k, tmp = f.c, pad = G.W*0.35;
-  const x = (G.cx+G.tx-G.W*1.2-pad*0.2), y = (G.base+G.ty-G.H-pad*0.3), w = G.W*2.4+pad*0.4, h = G.H+pad*0.6;
-  const out = document.createElement('canvas'), oh = 140, ow = Math.round(oh*w/h);
-  out.width = ow; out.height = oh;
-  const o = out.getContext('2d');
-  o.drawImage(tmp, x*k, y*k, w*k, h*k, 0, 0, ow, oh);
-  const url = out.toDataURL('image/jpeg', 0.85);
+  const w = S.whole, lab = S.label; if (!w) return;
+  const r = w.r, oh = 140, ow = Math.max(1, Math.round(oh*r.w/r.h));
+  const thumb = document.createElement('canvas'); thumb.width = ow; thumb.height = oh;
+  thumb.getContext('2d').drawImage(w.c, 0, 0, ow, oh);
+  const url = thumb.toDataURL('image/jpeg', 0.85);
   const img = new Image(); img.src = url; img.alt = 'Scanned bottle';
   const fly = new Image(); fly.src = url; fly.className = 'sc-fly';
-  Object.assign(fly.style, { left:x+'px', top:y+'px', width:w+'px', height:h+'px' });
+  Object.assign(fly.style, { left:r.x+'px', top:r.y+'px', width:r.w+'px', height:r.h+'px' });
   document.body.appendChild(fly);
   img.style.opacity = 0; shelfEl.insertBefore(img, shelfEl.firstChild);
   shelf.push(url); sessionCount++;
   countEl.textContent = sessionCount + ' scanned · Done';
-  if (mode !== 'demo'){ const job = saveBottle(f, out, S.views, S.top, S.yawFrom); window.MMStore?.track?.(job); }
+  if (mode !== 'demo'){ const job = saveBottle(w, lab, S.verify, thumb); window.MMStore?.track?.(job); }
   fly.style.transformOrigin = '0 0';
   requestAnimationFrame(()=>{
-    const r = img.getBoundingClientRect(), sc = 70/h;
-    const ex = (r.left || 14) - x, ey = (r.top || (vh-84)) - y;
+    const ir = img.getBoundingClientRect(), sc = 70/r.h;
+    const ex = (ir.left || 14) - r.x, ey = (ir.top || (vh-84)) - r.y;
     const anim = fly.animate([
       { transform:'translate(0px,0px) scale(1)', filter:'brightness(1.6)' },
       { transform:`translate(${ex*0.45}px,${ey*0.35 - 50}px) scale(${lerp(1,sc,0.55)}) rotate(-4deg)`, filter:'brightness(1.25)', offset:.55 },
@@ -787,19 +902,20 @@ function capture(){
 let debugOn = localStorage.getItem('mm-debug') === '1';
 { const b = document.querySelector('#menu [data-act="debug"]'); if (b && debugOn) b.textContent = 'Hide details'; }
 function drawDebug(t){
-  const f1 = v => v == null ? '–' : (+v).toFixed(1), tg = S.targets && S.targets[S.next];
-  const R = RET(), p = tg && S.G ? targetPos(S.G, tg) : null;
+  const f2 = v => v == null ? '–' : (+v).toFixed(2), f1 = v => v == null ? '–' : (+v).toFixed(1);
+  const [sw,sh] = srcDims(), sz = S.sz, v = S.verify, b = v && v.res && v.res.box;
   const lines = [
-    `${S.phase}  dot ${S.next+1}/${S.targets.length||4} ${tg ? tg.kind : ''}  on ${S.on?'yes':'no'}`,
-    tg ? `dist ${p ? Math.round(Math.hypot(p.x-R.x, p.y-R.y)) : '–'}  reach ${Math.round(reach(tg))}  hold ${f1(tg.dwell)}/${tg.dwellNeed}  ${f1(t - tg.since)}s` : `phase ${f1(t - S.t0)}s`,
-    `pitch ${f1(pitch())}  roll ${f1(roll())}  turn ${f1(turnRate())}  yaw ${f1(S.yaw)}`,
-    `moving ${f1(vis.moving)}  diff ${f1(vis.diff)}  steady ${f1(S.steadyFor)}s`,
-    `bottle ${f1(bot.conf)} x${Math.round(bot.cx)} w${Math.round(bot.W)}  sharp ${f1(vis.sharp)}`,
-    `track ${Math.round(S.track.x)},${Math.round(S.track.y)}  views ${S.views.length}  top ${S.top?'yes':'no'}  ${mode}`
+    `${S.phase} ${f1(t - S.t0)}s  hold ${f2(S.hold)}/${AIM_NEED}  ${S.retake||''}`,
+    `width ${f2(S.f)} want ${sz ? f2(sz.lo)+'-'+f2(sz.hi) : '–'}  dot ${S.on?'on':'off'} size ${S.sizeOk?'ok':'no'}`,
+    `still ${S.steadyOk?'ok':'no'} (move ${f1(vis.moving)} diff ${f1(vis.diff)})  sharp ${f2(S.sc)}/${f2(S.sMax)} ${S.sharpOk?'ok':'no'}`,
+    `camera ${sw}x${sh}  x${f1(nativeScale())}  pitch ${f1(pitch())}  roll ${f1(roll())}`,
+    `bottle ${f2(bot.conf)} x${Math.round(bot.cx)} w${Math.round(bot.W*2)}  glare ${f2(vis.glare)}`,
+    `whole ${S.whole ? S.whole.c.width+'x'+S.whole.c.height : '–'}  label ${S.label ? S.label.c.width+'x'+S.label.c.height : '–'}`,
+    `check ${v ? v.state : '–'} ${v && v.why || ''}${v && v.err ? ' '+v.err.slice(0,30) : ''}${b ? ` top ${f2(b.top)} base ${f2(b.bot)}` : ''}`
   ];
   cx2.save(); cx2.font = '11px ui-monospace, Menlo, monospace'; cx2.textBaseline = 'top';
   const y0 = vh - 120 - lines.length*15 - 10;
-  cx2.fillStyle = 'rgba(0,0,0,.62)'; cx2.fillRect(8, y0, Math.min(vw-16, 330), lines.length*15 + 10);
+  cx2.fillStyle = 'rgba(0,0,0,.62)'; cx2.fillRect(8, y0, Math.min(vw-16, 360), lines.length*15 + 10);
   cx2.fillStyle = '#e8f0e0'; lines.forEach((l, i) => cx2.fillText(l, 14, y0 + 5 + i*15));
   cx2.restore();
 }
@@ -827,13 +943,14 @@ function frame(){
       cx2.save(); fadeMul = fade; cx2.globalAlpha = fade;
       if (fade > 0.01){
         // while aiming, the wrap of light steps back so the crosshair and the dot stand out
-        const dim = S.phase === 'guide' ? 0.4 : 1;
+        const aiming = S.phase === 'whole' || S.phase === 'label' || S.phase === 'check';
+        const dim = aiming ? 0.35 : 1;
         fadeMul = fade*dim; cx2.globalAlpha = fade*dim;
         if (style === 'dots') drawDots(t, G, k);
         else if (style === 'rings') drawRings(t, G, k);
         else drawPour(t, G, k, dt);
         fadeMul = fade; cx2.globalAlpha = fade;
-        if (S.phase === 'guide') drawTargets(t, G);
+        if (S.phase === 'whole' || S.phase === 'label') drawAim(t);
         if (S.phase === 'done') drawSweep(G);
       }
       cx2.restore(); fadeMul = 1; cx2.globalAlpha = 1;
@@ -881,35 +998,21 @@ document.addEventListener('visibilitychange', () => {
 
 
 /* ---------- saving a scan to the shelf ---------- */
-// The shelf shows each bottle as a cut-out: the picture inside the guide's bottle outline,
-// a little wider than the guide, on a clear background.
-async function saveBottle(f, photo, views, top, yawFrom){
+// whole: the full-height picture of the bottle; label: the close-up; v: the cut-out check made during the scan.
+async function saveBottle(whole, label, v, thumb){
   try {
-    const { c: tmp, k, G: G0 } = f;
-    const g = { ...G0, W: G0.W*1.14 };
-    // a quick outline cut for the shelf, replaced by the real cut-out a moment later
-    const left = g.cx+g.tx-g.W*1.05, right = g.cx+g.tx+g.W*1.05;
-    const top0 = g.base+g.ty-g.H*1.02, bottom = g.base+g.ty+G0.W*0.06;
-    const cw = right-left, ch = bottom-top0;
-    const outH = Math.min(900, Math.round(ch*k)), sc = outH/ch, outW = Math.round(cw*sc);
-    const c = document.createElement('canvas'); c.width = outW; c.height = outH;
-    const o = c.getContext('2d');
-    o.setTransform(sc,0,0,sc,-left*sc,-top0*sc);
-    o.save(); o.translate(g.cx+g.tx, g.base+g.ty-g.H*LABEL_MID); o.rotate(g.rot||0); o.translate(-(g.cx+g.tx), -(g.base+g.ty-g.H*LABEL_MID));
-    bottlePath(o, g, 0, 1.02); o.restore(); o.clip();
-    o.drawImage(tmp, 0, 0, tmp.width, tmp.height, 0, 0, tmp.width/k, tmp.height/k);
-    const front = cropAround(f);
     const rec = { id: 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2,6),
-                  createdAt: Date.now(), ar: outW/outH, source: mode,
-                  shape: Object.keys(SHAPES).find(n=>SHAPES[n]===G0.shape) || '',
-                  kp: front.kp, pitch: pitch(), yawFrom: yawFrom || '' };
-    rec.cut = await new Promise(res => c.toBlob(res, 'image/png'));
-    rec.photo = await toJpeg(photo, 0.88);
-    rec.src = await toJpeg(front.canvas, 0.9);
-    // the other angles round the label, and the neck, for turning the bottle later
-    rec.views = [];
-    for (const v of (views || [])) rec.views.push({ yaw: v.yaw, img: await toJpeg(cropAround(v.f).canvas, 0.85) });
-    if (top) rec.top = await toJpeg(cropAround(top).canvas, 0.85);
+                  createdAt: Date.now(), source: mode, shape: 'classic', kp: whole.kp, pitch: pitch(), views: [],
+                  checked: v ? v.state : '' };
+    rec.src = await toJpeg(whole.c, 0.92);
+    rec.photo = await toJpeg(thumb, 0.85);
+    if (label) rec.label = await toJpeg(label.c, 0.93);
+    if (v && v.res){ Object.assign(rec, { cut: v.res.cut, ar: v.res.ar, cutV: v.res.cutV, cutAngle: v.res.cutAngle, box: v.res.box }); }
+    else {
+      // not cut out yet: the shelf shows the plain picture until the cut-out runs
+      rec.cut = await toJpeg(whole.c, 0.85); rec.ar = whole.c.width/whole.c.height;
+      if (v && v.err) rec.cutErr = v.err;
+    }
     await window.MMStore?.add(rec);
   } catch(e){ toast("I couldn't save that bottle on this phone."); }
 }
@@ -927,6 +1030,7 @@ window.MMScanner = {
     resize(); last = now();
     if (!loopOn){ loopOn = true; requestAnimationFrame(frame); }
     goCamera();
+    setTimeout(() => window.MMCutout?.warm?.(), 600);
   },
   close(){
     scannerOn = false; $('#menu').hidden = true;

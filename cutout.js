@@ -96,6 +96,7 @@
 
   async function cutOne(rec) {
     const job = await jobFor(rec);
+    job.maxH = 1600;
     let out;
     try {
       out = await inWorker(job);
@@ -129,5 +130,23 @@
     } finally { running = false; }
   }
 
-  window.MMCutout = { run, get busy() { return running; } };
+  // Cut out a bottle straight from a picture the scanner just took (used during a scan, so it can
+  // check that the whole bottle, cap to base, is in the picture). Resolves to the cut-out and its box.
+  async function cutCanvas(canvas, kp, maxH = 1600) {
+    const w = canvas.width, h = canvas.height;
+    const rgba = canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    const job = { rgba, w, h, kp, alpha: null, maxH };
+    let out;
+    try { out = await inWorker(job); }
+    catch (e1) { out = await onPage(job); }
+    return { cut: await toPng(out), ar: out.w / out.h, cutV: VERSION, cutAngle: out.angle, box: out.box };
+  }
+  // Start the helper and load the model early, so the first check during a scan is quick.
+  function warm() {
+    const c = document.createElement("canvas"); c.width = 64; c.height = 64;
+    const g = c.getContext("2d"); g.fillStyle = "#777"; g.fillRect(0, 0, 64, 64); g.fillStyle = "#c80"; g.fillRect(24, 8, 16, 48);
+    return cutCanvas(c, { x: 0.5, y: 0.5 }, 64).catch(() => null);
+  }
+
+  window.MMCutout = { run, cutCanvas, warm, get busy() { return running; } };
 })();

@@ -1191,6 +1191,7 @@
     $("#detail-title").textContent = bottleTitle(b, i);
     $("#detail-sub").textContent = bottleSub(b);
     showCutNote(b);
+    showLabel(b);
     detail.hidden = false;
     requestAnimationFrame(() => requestAnimationFrame(() => detail.classList.add("open")));
     haptic("light");
@@ -1201,6 +1202,30 @@
     detail.classList.remove("open");
     setTimeout(() => { if (openIdx < 0) detail.hidden = true; }, 280);
   }
+  /* ---- the label close-up, readable at full size ---- */
+  let labelUrl = "";
+  function showLabel(b) {
+    const btn = $("#detail-label"), sheet = detail.querySelector(".mm-sheet");
+    if (labelUrl) { URL.revokeObjectURL(labelUrl); labelUrl = ""; }
+    if (b && b.label) {
+      labelUrl = URL.createObjectURL(b.label);
+      btn.querySelector("img").src = labelUrl;
+      btn.hidden = false; sheet.classList.add("has-label");
+    } else { btn.hidden = true; sheet.classList.remove("has-label"); }
+  }
+  const lv = $("#labelview");
+  $("#detail-label").addEventListener("click", () => {
+    if (!labelUrl) return;
+    $("#labelview-img").src = labelUrl; lv.classList.remove("zoom"); lv.hidden = false;
+  });
+  $("#labelview-scroll").addEventListener("click", (e) => {
+    const sc = $("#labelview-scroll"), r = sc.getBoundingClientRect();
+    const fx = (e.clientX - r.left + sc.scrollLeft) / sc.scrollWidth, fy = (e.clientY - r.top + sc.scrollTop) / sc.scrollHeight;
+    lv.classList.toggle("zoom");
+    // zoom in on the spot you tapped
+    if (lv.classList.contains("zoom")) requestAnimationFrame(() => { sc.scrollLeft = fx * sc.scrollWidth - r.width / 2; sc.scrollTop = fy * sc.scrollHeight - r.height / 2; });
+  });
+  $("#labelview-close").addEventListener("click", () => { lv.hidden = true; });
   $("#detail-close").addEventListener("click", closeDetail);
   $("#detail-scrim").addEventListener("click", closeDetail);
   addEventListener("keydown", (e) => { if (e.key === "Escape" && openIdx >= 0) closeDetail(); });
