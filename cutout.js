@@ -141,6 +141,14 @@
     catch (e1) { out = await onPage(job); }
     return { cut: await toPng(out), ar: out.w / out.h, cutV: VERSION, cutAngle: out.angle, box: out.box };
   }
+  // Where the bottle under the crosshair is in a small picture of the view (used live while scanning).
+  async function detect(canvas, kp) {
+    const w = canvas.width, h = canvas.height;
+    const rgba = canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    const job = { kind: "detect", rgba, w, h, kp };
+    try { return await inWorker(job); }
+    catch (e1) { const m = await import("./cutout-run.mjs"); return m.detect(job); }
+  }
   // Start the helper and load the model early, so the first check during a scan is quick.
   function warm() {
     const c = document.createElement("canvas"); c.width = 64; c.height = 64;
@@ -148,5 +156,5 @@
     return cutCanvas(c, { x: 0.5, y: 0.5 }, 64).catch(() => null);
   }
 
-  window.MMCutout = { run, cutCanvas, warm, get busy() { return running; } };
+  window.MMCutout = { run, cutCanvas, detect, warm, get busy() { return running; } };
 })();

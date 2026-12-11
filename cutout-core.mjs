@@ -21,7 +21,7 @@ function sampleF(m, mw, mh, x, y) {
 }
 
 // The connected region of `bin` that holds the seed (or the largest one if the seed misses).
-function component(bin, w, h, seedX, seedY) {
+export function component(bin, w, h, seedX, seedY) {
   const lab = new Int32Array(w * h);
   const stack = new Int32Array(w * h);
   let best = 0, bestSize = 0, bestDist = Infinity, n = 0;
@@ -52,7 +52,7 @@ function component(bin, w, h, seedX, seedY) {
 }
 
 // Fill holes: anything not reachable from the border through background is inside the bottle.
-function fillHoles(bin, w, h) {
+export function fillHoles(bin, w, h) {
   const seen = new Uint8Array(w * h);
   const stack = new Int32Array(w * h);
   let sp = 0;

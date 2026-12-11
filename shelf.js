@@ -1198,34 +1198,120 @@
   }
   function closeDetail() {
     if (openIdx < 0) return;
-    openIdx = -1;
+    openIdx = -1; closeView();
     detail.classList.remove("open");
     setTimeout(() => { if (openIdx < 0) detail.hidden = true; }, 280);
   }
-  /* ---- the label close-up, readable at full size ---- */
-  let labelUrl = "";
+  /* ---- the bottle, close up: pinch or double-tap to zoom, tap the label to read it ---- */
+  let labelUrl = "", openRec = null;
   function showLabel(b) {
-    const btn = $("#detail-label"), sheet = detail.querySelector(".mm-sheet");
     if (labelUrl) { URL.revokeObjectURL(labelUrl); labelUrl = ""; }
-    if (b && b.label) {
-      labelUrl = URL.createObjectURL(b.label);
-      btn.querySelector("img").src = labelUrl;
-      btn.hidden = false; sheet.classList.add("has-label");
-    } else { btn.hidden = true; sheet.classList.remove("has-label"); }
+    openRec = b || null;
+    if (b && b.label) labelUrl = URL.createObjectURL(b.label);
+    $("#detail-tip").hidden = false;
+    $("#detail-tip").textContent = labelUrl ? "Tap the label to read it, or the bottle to zoom in" : "Tap the bottle to zoom in";
   }
-  const lv = $("#labelview");
-  $("#detail-label").addEventListener("click", () => {
-    if (!labelUrl) return;
-    $("#labelview-img").src = labelUrl; lv.classList.remove("zoom"); lv.hidden = false;
+  // Where the label sits on the cut-out bottle, top to bottom: the crosshair's height during the scan.
+  function labelBand(b) {
+    const bx = b && b.box, kp = b && b.kp;
+    let y = 0.55;
+    if (bx && kp && bx.bot > bx.top) y = (kp.y - bx.top) / (bx.bot - bx.top);
+    y = Math.min(0.85, Math.max(0.3, y));
+    return [y - 0.17, y + 0.17];
+  }
+  const view = $("#bottleview"), stage = $("#view-stage"), vimg = $("#view-img");
+  const Z = { s: 1, x: 0, y: 0, showing: "bottle", ptrs: new Map(), pinch: null, pan: null, tap: null, lastTap: 0, tapTimer: 0 };
+  function applyZ(anim) {
+    view.classList.toggle("anim", !!anim);
+    vimg.style.transform = `translate(${Z.x}px, ${Z.y}px) scale(${Z.s})`;
+  }
+  // keep the picture on screen: centred when smaller than the screen, no gaps at the edges when bigger
+  function clampZ() {
+    const w = vimg.offsetWidth * Z.s, h = vimg.offsetHeight * Z.s, vw2 = stage.clientWidth, vh2 = stage.clientHeight;
+    const ox = (vw2 - vimg.offsetWidth) / 2, oy = (vh2 - vimg.offsetHeight) / 2;   // where the grid puts the picture
+    const fit = (pos, size, room, off) => size <= room ? (room - size) / 2 - off : Math.min(-off, Math.max(room - size - off, pos));
+    Z.x = fit(Z.x, w, vw2, ox); Z.y = fit(Z.y, h, vh2, oy);
+  }
+  function zoomAt(cx, cy, s2, anim) {
+    const r = vimg.getBoundingClientRect(), ns = Math.min(8, Math.max(1, s2));
+    // the point under the finger stays under the finger
+    const px = (cx - r.left) / Z.s, py = (cy - r.top) / Z.s;
+    Z.x += px * (Z.s - ns); Z.y += py * (Z.s - ns); Z.s = ns; clampZ(); applyZ(anim);
+  }
+  function resetZ() { Z.s = 1; Z.x = 0; Z.y = 0; applyZ(false); }
+  function showView(which) {
+    Z.showing = which;
+    vimg.src = which === "label" ? labelUrl : (bottleUrls[openIdx] || "");
+    vimg.alt = which === "label" ? "The bottle's label, close up" : "The bottle";
+    $("#view-back").hidden = which !== "label";
+    $("#view-tip").textContent = which === "label" ? "Pinch or double-tap to zoom"
+      : labelUrl ? "Tap the label to read it · pinch to zoom" : "Pinch or double-tap to zoom";
+    resetZ(); vimg.onload = () => { resetZ(); };
+  }
+  function openView(which) { if (openIdx < 0) return; view.hidden = false; showView(which); haptic("light"); }
+  function closeView() { view.hidden = true; }
+  // a tap on the bottle's label band (when not zoomed in) shows the close-up of the label
+  function tapAt(cx, cy) {
+    if (Z.showing !== "bottle" || !labelUrl || Z.s > 1.05) return false;
+    const r = vimg.getBoundingClientRect(), fy = (cy - r.top) / r.height, fx = (cx - r.left) / r.width;
+    const [a, b] = labelBand(openRec);
+    if (fx > 0.05 && fx < 0.95 && fy >= a && fy <= b) { showView("label"); return true; }
+    return false;
+  }
+  $("#detail-open").addEventListener("click", (e) => {
+    if (openIdx < 0) return;
+    const r = $("#detail-img").getBoundingClientRect(), fy = (e.clientY - r.top) / r.height;
+    const [a, b] = labelBand(openRec);
+    openView(labelUrl && e.clientY && fy >= a && fy <= b ? "label" : "bottle");
   });
-  $("#labelview-scroll").addEventListener("click", (e) => {
-    const sc = $("#labelview-scroll"), r = sc.getBoundingClientRect();
-    const fx = (e.clientX - r.left + sc.scrollLeft) / sc.scrollWidth, fy = (e.clientY - r.top + sc.scrollTop) / sc.scrollHeight;
-    lv.classList.toggle("zoom");
-    // zoom in on the spot you tapped
-    if (lv.classList.contains("zoom")) requestAnimationFrame(() => { sc.scrollLeft = fx * sc.scrollWidth - r.width / 2; sc.scrollTop = fy * sc.scrollHeight - r.height / 2; });
+  stage.addEventListener("pointerdown", (e) => {
+    stage.setPointerCapture?.(e.pointerId);
+    Z.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (Z.ptrs.size === 1) { Z.tap = { x: e.clientX, y: e.clientY, t: performance.now() }; Z.pan = { x: e.clientX, y: e.clientY, zx: Z.x, zy: Z.y }; }
+    if (Z.ptrs.size === 2) {
+      const [p, q] = [...Z.ptrs.values()];
+      Z.pinch = { d: Math.hypot(p.x - q.x, p.y - q.y) || 1, s: Z.s }; Z.tap = null; Z.pan = null;
+    }
   });
-  $("#labelview-close").addEventListener("click", () => { lv.hidden = true; });
+  stage.addEventListener("pointermove", (e) => {
+    if (!Z.ptrs.has(e.pointerId)) return;
+    Z.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (Z.tap && Math.hypot(e.clientX - Z.tap.x, e.clientY - Z.tap.y) > 10) Z.tap = null;
+    if (Z.pinch && Z.ptrs.size >= 2) {
+      const [p, q] = [...Z.ptrs.values()];
+      zoomAt((p.x + q.x) / 2, (p.y + q.y) / 2, Z.pinch.s * Math.hypot(p.x - q.x, p.y - q.y) / Z.pinch.d, false);
+    } else if (Z.pan && Z.s > 1) {
+      Z.x = Z.pan.zx + e.clientX - Z.pan.x; Z.y = Z.pan.zy + e.clientY - Z.pan.y; clampZ(); applyZ(false);
+    }
+  });
+  const ptrEnd = (e) => {
+    if (!Z.ptrs.has(e.pointerId)) return;
+    Z.ptrs.delete(e.pointerId);
+    if (Z.ptrs.size < 2) Z.pinch = null;
+    if (Z.ptrs.size === 1) { const [p] = [...Z.ptrs.values()]; Z.pan = { x: p.x, y: p.y, zx: Z.x, zy: Z.y }; }
+    if (Z.ptrs.size === 0) {
+      Z.pan = null;
+      if (Z.s < 1.05) resetZ();
+      const tp = Z.tap; Z.tap = null;
+      if (!tp || e.type === "pointercancel" || performance.now() - tp.t > 350) return;
+      const t = performance.now();
+      if (t - Z.lastTap < 300) {      // double tap: zoom in on that spot, or back out
+        clearTimeout(Z.tapTimer); Z.lastTap = 0;
+        if (Z.s > 1.05) { Z.s = 1; Z.x = 0; Z.y = 0; applyZ(true); } else zoomAt(e.clientX, e.clientY, 3, true);
+        return;
+      }
+      Z.lastTap = t;
+      const cx = e.clientX, cy = e.clientY;
+      clearTimeout(Z.tapTimer); Z.tapTimer = setTimeout(() => { tapAt(cx, cy); }, 300);
+    }
+  };
+  stage.addEventListener("pointerup", ptrEnd);
+  stage.addEventListener("pointercancel", ptrEnd);
+  // iPhone's own pinch gesture events would zoom the whole page
+  stage.addEventListener("gesturestart", (e) => e.preventDefault());
+  $("#view-back").addEventListener("click", () => showView("bottle"));
+  $("#view-close").addEventListener("click", closeView);
+  addEventListener("keydown", (e) => { if (e.key === "Escape" && !view.hidden) { e.stopImmediatePropagation(); closeView(); } }, true);
   $("#detail-close").addEventListener("click", closeDetail);
   $("#detail-scrim").addEventListener("click", closeDetail);
   addEventListener("keydown", (e) => { if (e.key === "Escape" && openIdx >= 0) closeDetail(); });

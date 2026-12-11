@@ -528,15 +528,13 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
   object-fit: fill;
   pointer-events: none; -webkit-user-drag: none; user-select: none; -webkit-touch-callout: none;
 }
-/* Treebook's spine light and the angle shading, cut to the bottle's own outline */
+/* Treebook's spine light and angle shading are boxes; on iPhone their bottle-shaped mask can fail and
+   leave a box behind the bottle. So bottles skip them and the shading goes on the picture itself. */
 .book3d.bottle .spine-face::before,
-.book3d.bottle .spine-face::after {
-  -webkit-mask: var(--img) center / 100% 100% no-repeat;
-  mask: var(--img) center / 100% 100% no-repeat;
-}
-.book3d.bottle .spine-face::after {
-  background: linear-gradient(90deg, rgba(0,0,0,.14), rgba(255,255,255,.12) 22%, rgba(255,255,255,0) 44%, rgba(255,255,255,.04) 78%, rgba(0,0,0,.12) 100%);
-}
+.book3d.bottle .spine-face::after { display: none; }
+.book3d.bottle .spine-face img { filter: brightness(calc(1 - var(--tbm-shade, 0))); }
+/* Treebook also draws edge shading and a hover shadow as box shadows on the spine: on a bottle that's a box too */
+.shelf .book3d.bottle .spine-face, .shelf.lite3d .book3d.bottle .spine-face { box-shadow: none !important; }
 /* the bottle standing on the ledge: a tight dark contact line under a wider soft shadow */
 .bottle-shadow {
   position: absolute; left: -10%; right: -10%; bottom: -11px; height: 16px;
@@ -598,19 +596,20 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 @media (prefers-reduced-motion: reduce) { .mm-sheet, .mm-detail-scrim { transition: none; } }
 .mm-sheet .mm-cut { color: var(--teal-deep); }
 
-/* the label close-up */
-.mm-label-btn { display: flex; align-items: center; gap: .6rem; margin-top: .2rem; padding: .35rem .8rem .35rem .35rem;
-  border: 1px solid rgba(29, 27, 24, .18); border-radius: 14px; background: transparent; color: var(--ink);
-  font-family: var(--brand-sans); font-weight: 600; font-size: .9rem; cursor: pointer; }
-.mm-label-btn[hidden] { display: none; }
-.mm-sheet .mm-label-btn img { height: 64px; width: auto; max-width: 120px; border-radius: 8px; object-fit: cover; }
-.mm-sheet.has-label > img { height: min(40dvh, 360px); }
-.mm-labelview { position: fixed; inset: 0; z-index: 70; background: #0e0b08; display: flex; flex-direction: column; }
-.mm-labelview[hidden] { display: none; }
-.mm-labelview-scroll { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; display: grid; place-items: center; }
-.mm-labelview-scroll img { width: 100%; height: auto; display: block; }
-.mm-labelview.zoom .mm-labelview-scroll { display: block; }
-.mm-labelview.zoom .mm-labelview-scroll img { width: 260%; max-width: none; }
-.mm-labelview-tip { margin: 0; padding: .6rem 1rem calc(.8rem + var(--safe-bottom)); text-align: center; color: #c9b48e; font-size: .8rem; }
-.mm-labelview-close { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 10px); right: 12px; width: 40px; height: 40px;
-  border-radius: 50%; border: 0; background: rgba(0,0,0,.55); color: #f6e7c8; font-size: 24px; line-height: 1; cursor: pointer; }
+/* the bottle, big, and the full-screen view with pinch to zoom */
+.mm-bottle-btn { display: block; padding: 0; border: 0; background: none; cursor: zoom-in; -webkit-tap-highlight-color: transparent; }
+.mm-sheet .mm-bottle-btn img { display: block; height: min(62dvh, 560px); max-width: 86vw; width: auto; object-fit: contain; }
+.mm-sheet #detail-tip { margin-top: .1rem; }
+.mm-view { position: fixed; inset: 0; z-index: 70; background: #0e0b08; overflow: hidden; touch-action: none; }
+.mm-view[hidden] { display: none; }
+.mm-view-stage { position: absolute; inset: 0; display: grid; place-items: center; touch-action: none; }
+.mm-view-stage img { max-width: 100%; max-height: 100%; width: auto; height: auto; transform-origin: 0 0;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; will-change: transform; }
+.mm-view.anim .mm-view-stage img { transition: transform .25s var(--ease); }
+.mm-view-tip { position: absolute; left: 0; right: 0; bottom: 0; margin: 0; padding: .6rem 1rem calc(.9rem + var(--safe-bottom));
+  text-align: center; color: #c9b48e; font-size: .82rem; pointer-events: none; }
+.mm-view-close { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 10px); right: 12px; width: 44px; height: 44px;
+  border-radius: 50%; border: 0; background: rgba(0,0,0,.55); color: #f6e7c8; font-size: 26px; line-height: 1; cursor: pointer; }
+.mm-view-back { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 12px); left: 12px; height: 40px; padding: 0 1rem;
+  border-radius: 999px; border: 0; background: rgba(0,0,0,.55); color: #f6e7c8; font-family: var(--brand-sans); font-weight: 600; font-size: .9rem; cursor: pointer; }
+.mm-view-back[hidden] { display: none; }

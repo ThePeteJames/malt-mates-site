@@ -61,3 +61,4 @@
   letter-spacing:.02em;padding:9px 18px;border-radius:999px;cursor:pointer}
 #scanner .sc-shelf{border:0;margin:0;width:100%;font:inherit;color:inherit;cursor:pointer;text-align:left}
 #scanner .sc-shelf .sc-count{font-weight:700}
+#scanner .sc-chips { display: none; }   /* the scan no longer draws a wrap of light, so no style to choose */
