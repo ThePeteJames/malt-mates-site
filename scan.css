@@ -20,9 +20,9 @@
 #scanner .sc-chip[aria-pressed="true"]{background:var(--amber);border-color:var(--amber);color:#1b1006}
 #scanner .sc-iconbtn{width:34px;height:34px;border-radius:50%;border:1px solid rgba(246,231,200,.22);background:rgba(246,231,200,.08);
   color:#f6e7c8;display:grid;place-items:center;cursor:pointer;font-size:16px}
-#scanner .sc-hint{position:fixed;left:50%;bottom:calc(var(--safe-b) + 112px);transform:translateX(-50%);z-index:5;
+#scanner .sc-hint{position:fixed;left:50%;top:calc(var(--safe-t) + 64px);transform:translateX(-50%);z-index:5;
   background:rgba(18,12,7,.62);border:1px solid rgba(246,231,200,.16);color:#f6e7c8;
-  padding:9px 16px;border-radius:999px;font-weight:600;font-size:14px;white-space:nowrap;
+  padding:10px 20px;border-radius:999px;font-weight:700;font-size:21px;white-space:nowrap;letter-spacing:.01em;
   -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);transition:opacity .25s}
 #scanner .sc-shelf{position:fixed;left:0;right:0;bottom:0;z-index:4;height:calc(var(--safe-b) + 96px);
   padding:0 14px var(--safe-b);display:flex;align-items:flex-end;gap:10px;overflow-x:auto;

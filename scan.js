@@ -370,9 +370,6 @@ function newGeom(found){
   // the middle of the label sits in the circle
   return { shape, W, H, cx, base: R.y + H*LABEL_MID, tx:0, ty:0, rot:0 };
 }
-// The angles round the bottle to keep a picture of, either side of straight on (degrees).
-const TURNS = [-30, -15, 15, 30];
-const turnToTh = deg => deg * Math.PI/180 * 1.7;
 function resetScan(){
   S = { phase:'search', t0: now(), G:null, lock:0, targets:[], next:0, fill:0, fillShown:0, rotPh:0,
         steadyFor:0, movedSince:0, doneAt:0, sweep:0, glareHint:0, blurHint:0, track:{x:0,y:0}, shown:{x:0,y:0},
@@ -408,101 +405,87 @@ function analyse(t){
 }
 
 /* ---------- state machine ----------
-   search -> lock -> front (level, straight on, whole label in view; the sharpest moment is kept)
-   -> around (a little round each side, a picture at each angle) -> up (raise the phone to the neck)
-   -> done (the front picture flies onto the shelf) -> next */
-function frontCheck(t){
-  // what stands between this moment and a good straight-on picture, as a hint; '' when it's good
-  if (mode==='demo') return t - S.t0 > 0.35 ? '' : 'Hold still';
-  const p = pitch(), r = roll(), sure = bot.conf > 0.6, relaxed = t - S.t0 > 6;
-  if (p != null && p < -14) return 'Lower the phone to the label and hold it upright';
-  if (p != null && p > 14) return 'Tilt the phone down a touch, to face the label';
-  if (r != null && r > 5) return 'Hold the phone straight, not tipped to one side';
-  if (sure && !relaxed){
-    if (bot.W > vw*0.34) return 'Step back a little so the whole label fits';
-    if (bot.W < vw*0.08) return 'Come a little closer';
-    if (Math.abs(bot.cx - vw/2) > vw*0.1) return 'Centre the bottle in the dots';
+   search -> lock -> guide -> done -> next.
+   In guide there is one glowing dot at a time; move the crosshair onto it and hold, and it jumps to the next:
+   1 the middle of the label (it sits higher or lower while the phone is tipped, so it only lines up when the
+     phone faces the label level: that picture goes on the shelf), 2 and 3 the label's left and right sides,
+   4 the neck. The dots get easier to hit the longer one takes, so a scan never gets stuck. */
+const PX_PER_DEG = () => vh*0.011;
+function targetPos(G, tg){
+  const p = project(G, tg.y, tg.th, 1.18);
+  if (tg.kind === 'front'){
+    const pt = pitch();
+    if (pt != null){ const e = Math.sign(pt)*Math.max(0, Math.abs(pt) - 8); p.y = clamp(p.y + e*PX_PER_DEG(), vh*0.12, vh*0.85); }
   }
-  if (vis.moving > 0.7 || vis.diff > 8) return 'Hold still';
-  return '';
+  return p;
 }
+function makeTargets(){
+  return [
+    { kind:'front', y: LABEL_MID, th: 0,     dwellNeed: 0.6 },
+    { kind:'side',  y: LABEL_MID, th: -1.0,  dwellNeed: 0.35 },
+    { kind:'side',  y: LABEL_MID, th: 1.0,   dwellNeed: 0.35 },
+    { kind:'neck',  y: 0.74,      th: 0,     dwellNeed: 0.35 }
+  ].map(t => ({ ...t, hit:0, dwell:0, burst:0, since:0 }));
+}
+// how close the crosshair must get: generous, and more so the longer this dot has taken
+const reach = tg => Math.min(170, 48 + Math.max(0, now() - tg.since - 2.5)*28);
+
 function step(t, dt){
   const R = RET();
   if (mode==='demo') demoDrive(t, dt);
-  else { analyse(t); if (S.phase==='search' || S.phase==='lock' || S.phase==='front') findSides(t); }
-
-  const steady = mode==='demo' ? (Math.hypot(cam.vx,cam.vy) < 40) : (vis.moving < 0.55 && vis.diff < 7);
+  else { analyse(t); if (S.phase==='search' || S.phase==='lock') findSides(t); }
+  const steady = mode==='demo' ? (Math.hypot(cam.vx,cam.vy) < 40) : (vis.moving < 1.2 && vis.diff < 12);
   S.steadyFor = steady ? S.steadyFor + dt : 0;
   S.rotPh += dt * (reduced ? 0 : 0.35);
+  const r = turnRate(); if (r != null){ S.yaw += r*dt; S.yawFrom = 'motion'; }
   const G = S.G; if (G){ G.tx = S.shown.x; G.ty = S.shown.y; }
 
   if (S.phase === 'search'){
-    hint(mode==='video' && !video ? 'Pick a video' : 'Point at the label');
-    const ready = mode==='demo' ? (t - S.t0 > 1.4 && Math.abs(cam.x) < vw*0.04) : (S.steadyFor > 0.6 && t - S.t0 > 0.9);
+    hint(mode==='video' && !video ? 'Pick a video' : 'Find a bottle');
+    const ready = mode==='demo' ? (t - S.t0 > 1.4 && Math.abs(cam.x) < vw*0.04)
+                                : ((S.steadyFor > 0.4 && t - S.t0 > 0.8) || t - S.t0 > 2.2);
     if (ready){
-      if (mode==='demo'){ const G = demoGeom(); lockOn(G); }
+      if (mode==='demo') lockOn(demoGeom());
       else lockOn(newGeom(bot.conf > 0.5 ? { cx: bot.cx, W: bot.W } : (S._g ? findBottle(S._g) : null)));
     }
   }
   else if (S.phase === 'lock'){
     hint('Found it');
-    S.lock = clamp((t - S.t0)/1.0, 0, 1);
-    if (S.lock >= 1){ S.phase = 'front'; S.t0 = t; S.hold = 0; S.track = {x:0,y:0}; S.shown = {x:0,y:0}; }
+    S.lock = clamp((t - S.t0)/0.8, 0, 1);
+    if (S.lock >= 1){ S.phase = 'guide'; S.t0 = t; S.targets = makeTargets(); S.next = 0; S.targets[0].since = t; S.yaw = 0; }
   }
-  else if (S.phase === 'front'){
-    // the guide settles onto the bottle's real sides and leans with it, so you can see what to fix
-    if (mode!=='demo' && bot.conf > 0.6){
-      const e = 1 - Math.exp(-dt*6);
-      G.cx += ((bot.cx - G.tx) - G.cx)*e;
-      const W = clamp(bot.W, vw*0.08, vw*0.32); G.W += (W - G.W)*e;
-      G.H = Math.min(G.W*G.shape.ratio, vh*0.64); G.base = R.y + G.H*LABEL_MID - G.ty;
+  else if (S.phase === 'guide'){
+    const tg = S.targets[S.next];
+    if (tg){
+      const p = targetPos(G, tg), d = Math.hypot(p.x-R.x, p.y-R.y), on = d < reach(tg);
+      S.on = on;
+      if (on){
+        tg.dwell += dt;
+        // the front picture: keep the sharpest moment while the crosshair is on the dot
+        if (tg.kind === 'front'){
+          const score = mode==='demo' ? 1 : vis.sharp / (1 + Math.abs(pitch() || 0)/10);
+          if (!S.best || (score > S.bestScore*1.04 && t - S.lastSnap > 0.12)){ S.best = snap(); S.bestScore = score; S.lastSnap = t; }
+        }
+        if (tg.dwell >= tg.dwellNeed){
+          tg.hit = 1; tg.burst = t; clink(false); buzz(10);
+          if (tg.kind === 'side') S.views.push({ yaw: S.yawFrom === 'motion' ? Math.round(S.yaw) : Math.sign(tg.th)*20, f: snap() });
+          if (tg.kind === 'neck') S.top = snap();
+          S.next++; if (S.targets[S.next]) S.targets[S.next].since = t;
+        }
+      } else tg.dwell = Math.max(0, tg.dwell - dt*1.5);
+      // never get stuck: a dot that takes too long is collected anyway with the best picture so far
+      if (!tg.hit && t - tg.since > (tg.kind === 'front' ? 9 : 7)){
+        if (tg.kind === 'front' && !S.best) S.best = snap();
+        if (tg.kind === 'side') S.views.push({ yaw: S.yawFrom === 'motion' ? Math.round(S.yaw) : Math.sign(tg.th)*20, f: snap() });
+        if (tg.kind === 'neck') S.top = snap();
+        tg.hit = 1; tg.burst = t; tg.skipped = 1; S.next++; if (S.targets[S.next]) S.targets[S.next].since = t;
+      }
+      const p0 = pitch();
+      hint(S.next === 0 && p0 != null && Math.abs(p0) > 25 ? 'Hold upright' : on ? 'Hold' : 'Move to the dot');
     }
-    const why = frontCheck(t);
-    const glare = mode==='demo' ? demoGlare>0.3 : vis.glare > 0.035;
-    S.glareHint = lerp(S.glareHint, glare?1:0, dt*6);
-    if (!why){
-      S.hold += dt;
-      // keep the sharpest, straightest moment while it's held
-      const p = pitch() || 0, score = mode==='demo' ? 1 : vis.sharp / (1 + (roll() || 0)/4 + Math.abs(p)/10 + (glare?1:0));
-      if (!S.best || (score > S.bestScore*1.04 && t - S.lastSnap > 0.15)){ S.best = snap(); S.bestScore = score; S.lastSnap = t; }
-      hint(glare ? 'Tilt a little to dodge the glare' : 'Hold it there');
-    } else { S.hold = Math.max(0, S.hold - dt*1.5); hint(why); }
-    S.fill = 0.4*clamp(S.hold/0.9, 0, 1);
-    if (mode!=='demo' && (Math.abs(S.track.x) > vw*0.9 || Math.abs(S.track.y) > vh*0.8)){ toast('Lost the bottle, starting again'); resetScan(); return; }
-    if (S.hold >= 0.9 && S.best){
-      clink(false); buzz(10);
-      S.phase = 'around'; S.t0 = t; S.yaw = 0; S.x0 = S.track.x;
-      S.targets = TURNS.map(d => ({ y: LABEL_MID, th: turnToTh(d), deg: d, hit:0, dwell:0, burst:0 })); S.next = -1;
-    }
-  }
-  else if (S.phase === 'around'){
-    const r = turnRate();
-    if (mode==='demo') S.yawFrom = 'demo';
-    else if (r != null){ S.yaw += r*dt; S.yawFrom = 'motion'; }
-    else { S.yaw = -(S.track.x - S.x0)/vw*70; S.yawFrom = 'picture'; }
-    hint(S.views.length ? 'And a little round the other way' : 'Now move slowly round the bottle, a little each way');
-    for (const tg of S.targets){
-      if (tg.deg == null || tg.hit || Math.abs(S.yaw - tg.deg) > 6 || (mode!=='demo' && vis.moving > 3)) continue;
-      tg.hit = 1; tg.burst = t; clink(false); buzz(6);
-      const f = snap(); S.views.push({ yaw: tg.deg, f });
-    }
-    const left = S.views.some(v => v.yaw < 0), right = S.views.some(v => v.yaw > 0);
-    S.fill = 0.4 + 0.3*S.views.length/TURNS.length;
-    const all = S.targets.every(g => g.hit);
-    if (all || (left && right && t - S.t0 > 4) || t - S.t0 > 9){
-      S.phase = 'up'; S.t0 = t; S.y0 = S.track.y;
-      S.targets.push({ y: 0.74, th: 0, hit:0, dwell:0, burst:0 }); S.next = S.targets.length - 1;
-    }
-  }
-  else if (S.phase === 'up'){
-    const tg = S.targets[S.next], p = pitch();
-    hint(p != null && p > 16 ? 'Keep it upright, and raise the phone instead' : 'Last bit: raise the phone a little to the neck');
-    const q = project(G, tg.y, tg.th, 1.18), d = Math.hypot(q.x-R.x, q.y-R.y);
-    if (d < 46){ tg.dwell += dt; if (tg.dwell > 0.3 && !tg.hit){ tg.hit = 1; tg.burst = t; S.top = snap(); clink(false); buzz(10); } }
-    else tg.dwell = Math.max(0, tg.dwell - dt*2);
-    S.fill = 0.7 + 0.3*clamp((S.track.y - S.y0)/Math.max(1, G.H*(0.74-LABEL_MID)), 0, 1);
-    if (tg.hit) S.fill = 1;
-    if ((tg.hit && S.fillShown > 0.97) || t - S.t0 > 6){ S.fill = 1; S.phase = 'done'; S.t0 = t; S.doneAt = t; }
+    S.fill = S.next / S.targets.length + (tg ? clamp(tg.dwell/tg.dwellNeed, 0, 1)/S.targets.length : 0);
+    if (mode!=='demo' && (Math.abs(S.track.x) > vw*1.2 || Math.abs(S.track.y) > vh*1.0)){ toast('Lost the bottle, starting again'); resetScan(); return; }
+    if (S.next >= S.targets.length && S.fillShown > 0.97){ S.phase = 'done'; S.t0 = t; S.doneAt = t; }
   }
   else if (S.phase === 'done'){
     hint('Got it');
@@ -511,9 +494,9 @@ function step(t, dt){
     if (t - S.t0 > 1.15){ S.phase = 'next'; S.t0 = t; S.movedSince = 0; S.steadyFor = 0; }
   }
   else if (S.phase === 'next'){
-    hint(mode==='demo' ? 'Next bottle' : 'Next bottle, whenever you are ready');
+    hint('Next bottle');
     const moved = mode==='demo' ? cam.x > vw*0.92 : S.movedSince > vw*0.35;
-    if ((moved && t - S.t0 > 0.3) || (mode!=='demo' && t - S.t0 > 3.5)){
+    if ((moved && t - S.t0 > 0.3) || (mode!=='demo' && t - S.t0 > 3)){
       if (mode==='demo'){ demoIdx = (demoIdx+1) % DEMO.length; demoGlare = 0; }
       resetScan(); S.t0 = t;
     }
@@ -528,18 +511,13 @@ function step(t, dt){
 // pretend hand movement for the demo
 function demoDrive(t, dt){
   const R = RET();
-  if (S.phase === 'lock' || S.phase === 'front'){ camGoal.x = 0; camGoal.y = 0; }
-  else if (S.phase === 'around'){
-    // swing round to one side, then the other
-    const u = t - S.t0; S.yaw = u < 1.1 ? -36*easeOut(u/1.1) : -36 + 72*ease((u-1.1)/1.8);
-    camGoal.x = Math.sin(S.yaw*Math.PI/180)*vw*0.05; camGoal.y = 0;
-  }
-  else if (S.phase === 'up'){
+  if (S.phase === 'guide'){
     const G = demoGeom(), tg = S.targets[S.next];
-    if (tg && t - S.t0 > 0.4){ const p = project(G, tg.y, tg.th, 1.18); camGoal.x = p.x - R.x; camGoal.y = p.y - R.y; }
+    if (tg && t - tg.since > 0.35){ const p = targetPos(G, tg); camGoal.x = p.x - R.x; camGoal.y = p.y - R.y; }
+    else if (!tg){ camGoal.x = 0; camGoal.y = 0; }
   }
-  else if (S.phase === 'next' || S.phase === 'done'){ camGoal.x = S.phase==='next' ? vw*1.1 : camGoal.x; }
-  else { camGoal.x = 0; camGoal.y = 0; }
+  else if (S.phase === 'next'){ camGoal.x = vw*1.1; }
+  else if (S.phase !== 'done'){ camGoal.x = 0; camGoal.y = 0; }
   // damped spring with a little hand wobble
   const kx = 12, damp = 6.6;
   const wob = reduced ? 0 : 1;
@@ -698,82 +676,71 @@ function drawPour(t, G, k, dt){
 }
 
 function drawTargets(t, G){
-  const R = RET();
+  const R = RET(), GREEN = '120,220,140';
   cx2.globalCompositeOperation = 'lighter';
   S.targets.forEach((tg, i) => {
-    const p = project(G, tg.y, tg.th, 1.18);
+    const p = targetPos(G, tg);
     if (tg.hit){
       const bt = t - tg.burst;
       if (bt < 0.6){ // a little burst when a dot is collected
         const e = easeOut(bt/0.6);
-        for (let j=0;j<10;j++){ const a = j/10*Math.PI*2; dot(SP_AMBER, p.x+Math.cos(a)*e*34, p.y+Math.sin(a)*e*34, 8, 1-e); }
-        cx2.strokeStyle = `rgba(232,163,61,${1-e})`; cx2.lineWidth = 2; cx2.beginPath(); cx2.arc(p.x,p.y, 10+e*30, 0, 7); cx2.stroke();
+        for (let j=0;j<12;j++){ const a = j/12*Math.PI*2; dot(SP_AMBER, p.x+Math.cos(a)*e*44, p.y+Math.sin(a)*e*44, 9, 1-e); }
+        cx2.strokeStyle = `rgba(232,163,61,${1-e})`; cx2.lineWidth = 3; cx2.beginPath(); cx2.arc(p.x,p.y, 14+e*40, 0, 7); cx2.stroke();
       }
-      dot(SP_AMBER, p.x, p.y, 12, 0.85);
+      dot(SP_AMBER, p.x, p.y, 10, 0.7);
       return;
     }
-    const isNext = i === S.next, pulse = reduced ? 0.5 : 0.5+0.5*Math.sin(t*4 + i);
-    dot(isNext?SP_AMBER:SP_CREAM, p.x, p.y, isNext ? 26 + pulse*10 : 14, isNext ? 0.95 : 0.45);
-    if (isNext){
-      cx2.strokeStyle = `rgba(232,163,61,${0.5+0.4*pulse})`; cx2.lineWidth = 2;
-      cx2.beginPath(); cx2.arc(p.x, p.y, 16 + pulse*5, 0, 7); cx2.stroke();
-      // comet trail from the circle to the next dot
-      if (!reduced){
-        const dx = p.x - R.x, dy = p.y - R.y, d = Math.hypot(dx,dy);
-        if (d > 60){
-          const nx = -dy/d, ny = dx/d, bend = Math.min(40, d*0.2);
-          for (let c=0;c<3;c++){
-            const ph = ((t*0.9 + c/3) % 1);
-            for (let s=0;s<8;s++){
-              const u = clamp(ph - s*0.025, 0, 1), arc = Math.sin(u*Math.PI)*bend;
-              const x = R.x + dx*u + nx*arc, y = R.y + dy*u + ny*arc;
-              dot(SP_AMBER, x, y, 6 - s*0.5, (1 - s/8)*0.7*Math.sin(u*Math.PI));
-            }
-          }
+    if (i !== S.next) return;           // one dot at a time
+    const pulse = reduced ? 0.5 : 0.5+0.5*Math.sin(t*4.5), on = S.on, col = on ? GREEN : '232,163,61';
+    const f = clamp(tg.dwell/tg.dwellNeed, 0, 1);
+    dot(SP_AMBER, p.x, p.y, 34 + pulse*12, 0.9);
+    cx2.globalCompositeOperation = 'source-over';
+    // the target: a solid dot in a ring, easy to see on any picture
+    cx2.fillStyle = `rgba(${col},.95)`; cx2.beginPath(); cx2.arc(p.x, p.y, 11, 0, 7); cx2.fill();
+    cx2.strokeStyle = 'rgba(0,0,0,.35)'; cx2.lineWidth = 7; cx2.beginPath(); cx2.arc(p.x, p.y, 24 + pulse*4, 0, 7); cx2.stroke();
+    cx2.strokeStyle = `rgba(${col},.95)`; cx2.lineWidth = 3; cx2.beginPath(); cx2.arc(p.x, p.y, 24 + pulse*4, 0, 7); cx2.stroke();
+    cx2.globalCompositeOperation = 'lighter';
+    // a trail of light from the crosshair to the dot, so you know which way to move
+    const dx = p.x - R.x, dy = p.y - R.y, d = Math.hypot(dx,dy);
+    if (d > 70 && !reduced){
+      for (let c=0;c<3;c++){
+        const ph = ((t*1.1 + c/3) % 1);
+        for (let s=0;s<8;s++){
+          const u = clamp(ph - s*0.025, 0, 1), x = R.x + dx*u, y = R.y + dy*u;
+          dot(SP_AMBER, x, y, 7 - s*0.6, (1 - s/8)*0.8*Math.sin(u*Math.PI));
         }
       }
     }
+    // a big arrow at the crosshair pointing to the dot when it's far
+    if (d > 110){
+      const ux = dx/d, uy = dy/d, ax = R.x + ux*58, ay = R.y + uy*58;
+      cx2.globalCompositeOperation = 'source-over';
+      cx2.fillStyle = 'rgba(232,163,61,.95)'; cx2.strokeStyle = 'rgba(0,0,0,.4)'; cx2.lineWidth = 3;
+      cx2.beginPath(); cx2.moveTo(ax + ux*18, ay + uy*18); cx2.lineTo(ax - uy*13, ay + ux*13); cx2.lineTo(ax + uy*13, ay - ux*13); cx2.closePath(); cx2.stroke(); cx2.fill();
+      cx2.globalCompositeOperation = 'lighter';
+    }
+    if (f > 0){ cx2.strokeStyle = `rgba(${GREEN},.95)`; cx2.lineWidth = 5; cx2.beginPath(); cx2.arc(p.x, p.y, 34, -Math.PI/2, -Math.PI/2 + f*Math.PI*2); cx2.stroke(); }
   });
   cx2.globalCompositeOperation = 'source-over'; cx2.globalAlpha = fadeMul;
+}
+// The crosshair: fixed in the middle of the screen. Green when it's on the dot.
+function drawCrosshair(t){
+  const R = RET(), on = S.on && S.phase === 'guide', col = on ? '#78dc8c' : 'rgba(246,231,200,.95)';
+  const tg = S.targets[S.next], f = tg ? clamp(tg.dwell/tg.dwellNeed, 0, 1) : 0;
+  for (const [w, c] of [[8, 'rgba(0,0,0,.45)'], [3.5, col]]){
+    cx2.strokeStyle = c; cx2.lineWidth = w; cx2.lineCap = 'round';
+    cx2.beginPath(); cx2.arc(R.x, R.y, 30, 0, 7); cx2.stroke();
+    cx2.beginPath();
+    for (const [sx, sy] of [[1,0],[-1,0],[0,1],[0,-1]]){ cx2.moveTo(R.x + sx*38, R.y + sy*38); cx2.lineTo(R.x + sx*56, R.y + sy*56); cx2.moveTo(R.x + sx*8, R.y + sy*8); cx2.lineTo(R.x + sx*18, R.y + sy*18); }
+    cx2.stroke();
+  }
+  if (f > 0){ cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 6; cx2.beginPath(); cx2.arc(R.x, R.y, 30, -Math.PI/2, -Math.PI/2 + f*Math.PI*2); cx2.stroke(); }
 }
 function drawReticle(t, frac){
   const R = RET(), tg = S.targets[S.next], dw = frac != null ? frac : tg ? clamp(tg.dwell/0.3, 0, 1) : 0;
   cx2.strokeStyle = 'rgba(0,0,0,.35)'; cx2.lineWidth = 5; cx2.beginPath(); cx2.arc(R.x, R.y, 22, 0, 7); cx2.stroke();
   cx2.strokeStyle = 'rgba(246,231,200,.95)'; cx2.lineWidth = 2; cx2.beginPath(); cx2.arc(R.x, R.y, 22, 0, 7); cx2.stroke();
   if (dw > 0){ cx2.strokeStyle = '#e8a33d'; cx2.lineWidth = 4; cx2.beginPath(); cx2.arc(R.x, R.y, 22, -Math.PI/2, -Math.PI/2 + dw*Math.PI*2); cx2.stroke(); }
-}
-// Corner marks round the label: get all four edges of the label inside them, straight on.
-function drawLabelFrame(t, G){
-  const h = clamp(S.hold/0.9, 0, 1), pulse = reduced ? 0.5 : 0.5 + 0.5*Math.sin(t*3.2);
-  const corners = [[LABEL_HI,-1],[LABEL_HI,1],[LABEL_LO,-1],[LABEL_LO,1]];
-  cx2.globalCompositeOperation = 'lighter';
-  for (const [y, side] of corners){
-    const c = project(G, y, side*Math.PI/2, 1.14);
-    const inward = project(G, y, side*Math.PI/2*0.55, 1.14);          // along the label, toward the middle
-    const along = project(G, y + (y > LABEL_MID ? -0.07 : 0.07), side*Math.PI/2, 1.14);  // down or up its side
-    for (const e of [inward, along]){
-      const n = 7;
-      for (let i=0;i<=n;i++){
-        const u = i/n, x = lerp(c.x, e.x, u), yy = lerp(c.y, e.y, u), a = (1 - u*0.55);
-        dot(SP_CREAM, x, yy, 5 + (1-u)*3, a*(0.35 + 0.35*pulse)*(1-h));
-        dot(SP_AMBER, x, yy, 6 + (1-u)*4, a*h);
-      }
-    }
-  }
-  cx2.globalCompositeOperation = 'source-over'; cx2.globalAlpha = fadeMul;
-}
-// While moving round the bottle: a bright mark on the band shows which way you're looking from.
-function drawTurnMarker(t, G){
-  const th = turnToTh(clamp(S.yaw, -42, 42));
-  cx2.globalCompositeOperation = 'lighter';
-  for (let s=-6; s<=6; s++){
-    const p = project(G, LABEL_MID, th + s*0.06, 1.16); if (p.d < -0.2) continue;
-    const a = (1 - Math.abs(s)/7)*(0.5 + 0.5*(p.d+1)/2);
-    dot(SP_AMBER, p.x, p.y, 7 + 6*(1-Math.abs(s)/7), a);
-  }
-  const p = project(G, LABEL_MID, th, 1.16);
-  dot(SP_CREAM, p.x, p.y, 16, 0.9); dot(SP_AMBER, p.x, p.y, 34, 0.45);
-  cx2.globalCompositeOperation = 'source-over'; cx2.globalAlpha = fadeMul;
 }
 function drawSweep(G){
   const e = ease(S.sweep), y = 0.02 + e*G.shape.guideTop, a = 1 - Math.max(0, S.sweep-0.85)/0.15;
@@ -816,6 +783,27 @@ function capture(){
   });
 }
 
+/* ---------- details readout (⋯ menu > Show details) ---------- */
+let debugOn = localStorage.getItem('mm-debug') === '1';
+{ const b = document.querySelector('#menu [data-act="debug"]'); if (b && debugOn) b.textContent = 'Hide details'; }
+function drawDebug(t){
+  const f1 = v => v == null ? '–' : (+v).toFixed(1), tg = S.targets && S.targets[S.next];
+  const R = RET(), p = tg && S.G ? targetPos(S.G, tg) : null;
+  const lines = [
+    `${S.phase}  dot ${S.next+1}/${S.targets.length||4} ${tg ? tg.kind : ''}  on ${S.on?'yes':'no'}`,
+    tg ? `dist ${p ? Math.round(Math.hypot(p.x-R.x, p.y-R.y)) : '–'}  reach ${Math.round(reach(tg))}  hold ${f1(tg.dwell)}/${tg.dwellNeed}  ${f1(t - tg.since)}s` : `phase ${f1(t - S.t0)}s`,
+    `pitch ${f1(pitch())}  roll ${f1(roll())}  turn ${f1(turnRate())}  yaw ${f1(S.yaw)}`,
+    `moving ${f1(vis.moving)}  diff ${f1(vis.diff)}  steady ${f1(S.steadyFor)}s`,
+    `bottle ${f1(bot.conf)} x${Math.round(bot.cx)} w${Math.round(bot.W)}  sharp ${f1(vis.sharp)}`,
+    `track ${Math.round(S.track.x)},${Math.round(S.track.y)}  views ${S.views.length}  top ${S.top?'yes':'no'}  ${mode}`
+  ];
+  cx2.save(); cx2.font = '11px ui-monospace, Menlo, monospace'; cx2.textBaseline = 'top';
+  const y0 = vh - 120 - lines.length*15 - 10;
+  cx2.fillStyle = 'rgba(0,0,0,.62)'; cx2.fillRect(8, y0, Math.min(vw-16, 330), lines.length*15 + 10);
+  cx2.fillStyle = '#e8f0e0'; lines.forEach((l, i) => cx2.fillText(l, 14, y0 + 5 + i*15));
+  cx2.restore();
+}
+
 /* ---------- main loop ---------- */
 let last = now();
 function frame(){
@@ -838,16 +826,20 @@ function frame(){
       const fade = S.phase === 'done' ? 1 - clamp((t - S.t0 - 0.5)/0.4, 0, 1) : 1;
       cx2.save(); fadeMul = fade; cx2.globalAlpha = fade;
       if (fade > 0.01){
+        // while aiming, the wrap of light steps back so the crosshair and the dot stand out
+        const dim = S.phase === 'guide' ? 0.4 : 1;
+        fadeMul = fade*dim; cx2.globalAlpha = fade*dim;
         if (style === 'dots') drawDots(t, G, k);
         else if (style === 'rings') drawRings(t, G, k);
         else drawPour(t, G, k, dt);
-        if (S.phase === 'front') { drawLabelFrame(t, G); drawReticle(t, clamp(S.hold/0.9, 0, 1)); }
-        else if (S.phase === 'around') { drawTargets(t, G); drawTurnMarker(t, G); }
-        else if (S.phase === 'up') { drawTargets(t, G); drawReticle(t); }
+        fadeMul = fade; cx2.globalAlpha = fade;
+        if (S.phase === 'guide') drawTargets(t, G);
         if (S.phase === 'done') drawSweep(G);
       }
       cx2.restore(); fadeMul = 1; cx2.globalAlpha = 1;
     }
+    if (S.phase !== 'done' && S.phase !== 'next') drawCrosshair(t);
+    if (debugOn) drawDebug(t);
   }
   requestAnimationFrame(frame);
 }
@@ -877,6 +869,7 @@ $('#menu').onclick = e => {
   if (act==='camera') goCamera(); else if (act==='demo') goDemo(); else if (act==='video') goVideo();
   else if (act==='rotate'){ rot = rot===0 ? 1 : rot===1 ? -1 : 0; localStorage.setItem('mm-rot', rot); toast('Camera picture turned'); gPrev = null; }
   else if (act==='sound'){ soundOn = !soundOn; e.target.textContent = 'Sound: ' + (soundOn?'on':'off'); }
+  else if (act==='debug'){ debugOn = !debugOn; localStorage.setItem('mm-debug', debugOn?'1':'0'); e.target.textContent = debugOn ? 'Hide details' : 'Show details'; }
 };
 // tap the screen to force a fresh lock on whatever is in front of the camera
 cv.addEventListener('click', () => { if (!S || mode==='demo') return; if (S.phase==='search' || S.phase==='next'){ resetScan(); S.phase='search'; S.steadyFor = 1; S.t0 = now()-2; } });
