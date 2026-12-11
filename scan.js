@@ -399,7 +399,7 @@ function resetScan(){
         steadyFor:0, movedSince:0, doneAt:0, sweep:0, glareHint:0, blurHint:0, track:{x:0,y:0}, shown:{x:0,y:0},
         hold:0, cand:null, candSc:0, sc:0, sMax:0, whole:null, label:null, sides:[], verify:null, tight:0, tightBot:0, retake:'', ok:false, steadyOk:false, sharpOk:false, lostFor:0, burst:-9,
         bubbles: Array.from({length: reduced?12:34}, ()=>({ x:rand(-1,1), y:Math.random(), s:rand(.4,1), w:rand(0,6.28) })),
-        pour: [], comet: [] };
+        pour: [], comet: [], dots: { label:0, cap:0, base:0, left:0, right:0 }, dotPop: null, dotWarn: -9 };
   gPrev = null; bot.conf = 0; bot.cx = 0; bot.W = 0; det.box = null; det.at = 0; det.alt = null;
   if (mode==='demo'){ demoIdx = demoIdx % DEMO.length; cam.x = -vw*1.05; cam.y = vh*0.03; camGoal = {x:0,y:0}; }
 }
@@ -549,7 +549,8 @@ function stepAim(t, dt, kind){
   } else S.hold = Math.max(0, S.hold - dt*1.5);
   // The same words in the same order on every scan, so the movement becomes a habit:
   // fill the screen with the label, hold still; pull back slowly, hold still.
-  hint(placed ? 'Hold still' : kind === 'label' ? 'Fill the screen with the label' : 'Pull back slowly');
+  if (placed && !S.steadyOk) S.dotWarn = t;
+  hint(placed ? (S.steadyOk ? 'Hold still' : 'Slower') : kind === 'label' ? 'Fill the screen with the label' : 'Pull back until both end dots show');
   return S.hold >= (kind === 'label' ? HOLD*1.4 : HOLD) && S.cand;
 }
 
@@ -584,7 +585,7 @@ function retakeIfBad(){
   if (!v || v.state !== 'bad') return false;
   if (v.why === 'base') S.tightBot = (S.tightBot||0) + 1; else S.tight = (S.tight||0) + 1;
   S.retake = v.why;   // no new words: it just asks for a little more pulling back
-  S.whole = null; S.sides = []; S.verify = null; buzz([30,60,30]); startStep('back');
+  S.whole = null; S.sides = []; S.verify = null; dotsReset(['cap', 'base', 'left', 'right']); buzz([30,60,30]); startStep('back');
   return true;
 }
 
@@ -594,7 +595,7 @@ function retakeIfBad(){
    bottle page shows when you turn the bottle, and they see the label's edges (the strength, the size).
    How far round you are is measured from the label: a small grey strip across it is compared with the
    straight-on picture turned by each angle (see MMTurn.estimate). */
-const SIDE = 0.42, SIDE_MAX = 0.85, SIDE_WAIT = 7, SIDE_HOLD = 0.25;
+const SIDE = 0.42, SIDE_MAX = 0.85, SIDE_WAIT = 12, SIDE_HOLD = 0.35, FAST = 1.1;
 const GW = 48, GH = 32, bcv = document.createElement('canvas'), bctx = bcv.getContext('2d', { willReadFrequently:true });
 bcv.width = GW; bcv.height = GH;
 function strip(draw, box, rel){
@@ -612,33 +613,67 @@ function sideRef(w){
   w.rel = clamp((RET().y - b.y0)/(b.y1 - b.y0), 0.3, 0.8);
   try { w.ref = strip(ctx => ctx.drawImage(w.c, w.r.x, w.r.y, w.r.w, w.r.h), b, w.rel); } catch { w.ref = null; }
 }
-function startSide(dir){ startStep('side'); S.sideDir = dir; S.sidePhi = 0; S.sideScore = 0; S.lastEst = 0; }
-// Returns a picture once it has one, 'skip' if this side can't be measured, or null while still moving.
+/* ---------- tracking dots ----------
+   Every scan has the same five dots, stuck to the bottle in the camera view: the middle of the label, the cap,
+   the base, and the label's left and right edges. A dot turns green only once its part has been captured still
+   and sharp; if the phone moves too fast its ring empties again. The edge dots sit on the round of the label,
+   so as you move round the bottle they slide towards the middle: move the phone towards a dot and it comes to
+   the crosshair, in either order. */
+const EDGE = 0.62, DOT_IDS = ['label', 'cap', 'base', 'left', 'right'];
+function dotsReset(ids){ S.dots = S.dots || {}; for (const k of ids) S.dots[k] = 0; }
+function dotDone(id, v=1){ if (!S.dots[id]){ S.dots[id] = v; if (v === 1) S.dotPop = { id, t: now() }; } }
+function startSide(){
+  startStep('side'); S.sidePhi = 0; S.sideScore = 0; S.lastEst = 0; S.estAt = 0; S.rate = 0; S.fast = false;
+  S.sideHold = { left: 0, right: 0 }; S.sideCand = { left: null, right: null }; S.sideSc = { left: 0, right: 0 }; S.target = '';
+}
+// Returns true once both edge dots are done (or can't be done).
 function stepSide(t, dt){
-  const R = RET(), b = det.box, want = S.sideDir, w = S.whole;
-  if (mode==='demo'){ S.sidePhi = want*Math.min(0.55, (t - S.t0)*0.5); S.sideScore = 1; }
-  else if (!w || !w.ref || det.off) return 'skip';
+  const R = RET(), b = det.box, w = S.whole;
+  if (mode==='demo'){
+    const tt = t - S.t0, goal = !S.dots.left ? 0.6 : !S.dots.right ? -0.6 : 0;
+    S.sidePhi += clamp(goal - S.sidePhi, -dt*0.7, dt*0.7); S.sideScore = 1; void tt;
+  }
+  else if (!w || !w.ref || det.off){ dotDone('left', 'skip'); dotDone('right', 'skip'); return true; }
   else if (b && t - S.lastEst > 0.1){
-    S.lastEst = t;
     const [sw,sh] = srcDims();
     if (sw){
       const e = MMTurn.estimate(w.ref, strip(ctx => drawCover(ctx, video, sw, sh, vw, vh, mode==='camera'?rot:0), b, w.rel), SIDE_MAX, 0.035);
       S.sideScore = e.score;
-      if (e.score > 0.45) S.sidePhi = lerp(S.sidePhi, e.phi, 0.6);
+      if (e.score > 0.45){
+        const prev = S.sidePhi, gap = t - (S.estAt || t);
+        S.sidePhi = lerp(S.sidePhi, e.phi, 0.6);
+        if (gap > 0) S.rate = lerp(S.rate, Math.abs(S.sidePhi - prev)/gap, 0.5);
+        S.estAt = t;
+      }
+    }
+    S.lastEst = t;
+  }
+  // moving round towards the left brings the label's left edge to the middle (and the other way)
+  const id = S.sidePhi > 0 ? 'left' : 'right', a = Math.abs(S.sidePhi);
+  const inside = mode==='demo' || (b && b.x0 > vw*0.01 && b.x1 < vw*0.99 && b.y0 > vh*0.01 && b.y1 < vh*0.99);
+  const reached = !S.dots[id] && a >= SIDE && a <= SIDE_MAX && inside && S.sideScore > 0.45;
+  S.fast = mode !== 'demo' && (S.rate > FAST || vis.moving >= 0.9 || vis.diff >= 10);
+  S.ok = reached && !S.fast; S.target = reached ? id : '';
+  for (const k of ['left', 'right']) if (k !== id || !reached) S.sideHold[k] = Math.max(0, S.sideHold[k] - dt*2);
+  if (reached){
+    if (S.fast){ S.sideHold[id] = Math.max(0, S.sideHold[id] - dt*3); S.dotWarn = t; }
+    else {
+      S.sideHold[id] += dt;
+      if (t - S.lastSharp > 0.08){ S.lastSharp = t; S.sc = sharpNative(R.x, R.y); }
+      if ((!S.sideCand[id] || S.sc > S.sideSc[id]*1.02) && t - S.lastGrab > 0.12){
+        const c = grabShot('whole'); c.angle = S.sidePhi; S.sideCand[id] = c; S.sideSc[id] = S.sc; S.lastGrab = t;
+      }
+      if (S.sideHold[id] >= SIDE_HOLD && S.sideCand[id]){
+        S.sides.push(S.sideCand[id]); dotDone(id); clink(false); buzz(10); S.burst = t; S.sideHold[id] = 0;
+      }
     }
   }
-  const inside = mode==='demo' || (b && b.x0 > vw*0.01 && b.x1 < vw*0.99 && b.y0 > vh*0.01 && b.y1 < vh*0.99);
-  const reached = S.sidePhi*want >= SIDE && S.sidePhi*want <= SIDE_MAX && inside && S.sideScore > 0.45;
-  S.ok = reached;
-  if (reached){
-    S.hold += dt;
-    if (t - S.lastSharp > 0.08){ S.lastSharp = t; S.sc = sharpNative(R.x, R.y); S.sMax = Math.max(S.sMax, S.sc); }
-    if ((!S.cand || S.sc > S.candSc*1.02) && t - S.lastGrab > 0.12){ S.cand = grabShot('whole'); S.cand.angle = S.sidePhi; S.candSc = S.sc; S.lastGrab = t; }
-  } else S.hold = Math.max(0, S.hold - dt);
-  hint(reached ? 'Hold still' : want > 0 ? 'Move round to the left' : 'Now round to the right');
-  if (S.hold >= SIDE_HOLD && S.cand) return S.cand;
-  if (t - S.t0 > SIDE_WAIT) return S.cand || 'skip';
-  return null;
+  S.hold = reached ? S.sideHold[id] : 0;
+  const left = (S.dots.left ? 0 : 1) + (S.dots.right ? 0 : 1);
+  hint(reached ? (S.fast ? 'Slower' : 'Hold still') : left === 2 ? 'Move round towards a dot' : 'Now towards the other dot');
+  if (!left) return true;
+  if (t - S.t0 > SIDE_WAIT){ dotDone('left', 'skip'); dotDone('right', 'skip'); return true; }
+  return false;
 }
 
 function step(t, dt){
@@ -648,24 +683,21 @@ function step(t, dt){
 
   if (S.phase === 'search'){ startStep('label'); }
   if (S.phase === 'label'){
-    if (stepAim(t, dt, 'label')){ S.label = S.cand; clink(false); buzz(10); S.burst = t; startStep('back'); }
+    if (stepAim(t, dt, 'label')){ S.label = S.cand; dotDone('label'); clink(false); buzz(10); S.burst = t; startStep('back'); }
   }
   else if (S.phase === 'back'){
     if (stepAim(t, dt, 'whole')){
       S.whole = S.cand; S.whole.box = det.box ? { ...det.box } : null; sideRef(S.whole);
       clink(false); buzz(10); S.burst = t; verifyWhole(S.whole); S.retake = ''; S.sides = [];
+      dotDone('cap'); dotDone('base');
       // the cut-out check runs while you move round the bottle
-      startSide(+1);
+      startSide();
     }
   }
   else if (S.phase === 'side'){
     if (retakeIfBad()) {}
     else {
-      const r = stepSide(t, dt);
-      if (r){
-        if (r !== 'skip'){ S.sides.push(r); clink(false); buzz(10); S.burst = t; }
-        if (S.sideDir > 0) startSide(-1); else { S.phase = 'check'; S.t0 = t; }
-      }
+      if (stepSide(t, dt)){ S.phase = 'check'; S.t0 = t; }
     }
   }
   else if (S.phase === 'check'){
@@ -854,7 +886,7 @@ function drawPour(t, G, k, dt){
 // Corner brackets round the bottle the model sees: amber while it isn't placed yet, green when it is.
 // In the pull-back step, arrows at the screen's corners point inward.
 function drawCues(t){
-  const R = RET(), b = det.box, ok = S.ok, col = ok ? 'rgb(120,220,140)' : 'rgb(232,163,61)';
+  const R = RET(), b = det.box, ok = S.ok, col = ok ? 'rgb(120,220,140)' : S.phase === 'side' ? 'rgba(246,231,200,.7)' : 'rgb(232,163,61)';
   cx2.globalAlpha = 1; cx2.globalCompositeOperation = 'source-over';
   if (b){
     const L = Math.min(34, (b.x1-b.x0)*0.3, (b.y1-b.y0)*0.3);
@@ -866,43 +898,112 @@ function drawCues(t){
       }
     }
   }
-  if (S.phase === 'back' && !ok){
-    // four arrows pointing in from the corners: "make it smaller"
-    const p = reduced ? 0.5 : (t*0.9) % 1, a = Math.sin(p*Math.PI);
-    for (const [sx, sy] of [[-1,-1],[1,-1],[-1,1],[1,1]]){
-      const cxp = R.x + sx*vw*0.36, cyp = R.y + sy*vh*0.3, d = 18*p, ux = -sx*0.707, uy = -sy*0.707;
-      const x = cxp + ux*d, y = cyp + uy*d;
-      cx2.globalAlpha = 0.35 + 0.6*a; cx2.fillStyle = '#e8a33d'; cx2.strokeStyle = 'rgba(0,0,0,.45)'; cx2.lineWidth = 3;
-      cx2.beginPath(); cx2.moveTo(x + ux*20, y + uy*20); cx2.lineTo(x - uy*14, y + ux*14); cx2.lineTo(x + uy*14, y - ux*14); cx2.closePath(); cx2.stroke(); cx2.fill();
-    }
-    cx2.globalAlpha = 1;
-  }
-  if (S.phase === 'side'){
-    // an arc round the bottle's foot, from the front towards the side to go to, filling as you go round
-    const want = S.sideDir, rx = Math.min(vw*0.36, b ? (b.x1 - b.x0)*0.9 : vw*0.3), ry = rx*0.28, cy = R.y + Math.min(vh*0.3, rx*1.1);
-    const f = clamp(S.sidePhi*want/SIDE, 0, 1), a0 = Math.PI/2, a1 = a0 + want*1.25;   // screen left is +angle here
-    const pt = (a) => [R.x + Math.cos(a)*rx, cy + Math.sin(a)*ry];
-    cx2.lineCap = 'round';
-    for (const [lw, c] of [[10, 'rgba(0,0,0,.4)'], [5, 'rgba(246,231,200,.5)']]){ cx2.strokeStyle = c; cx2.lineWidth = lw; cx2.beginPath(); cx2.ellipse(R.x, cy, rx, ry, 0, Math.min(a0,a1), Math.max(a0,a1)); cx2.stroke(); }
-    if (f > 0){ cx2.strokeStyle = ok ? '#78dc8c' : '#e8a33d'; cx2.lineWidth = 6; const af = a0 + want*1.25*f; cx2.beginPath(); cx2.ellipse(R.x, cy, rx, ry, 0, Math.min(a0,af), Math.max(a0,af)); cx2.stroke(); }
-    // the arrowhead at the far end, nudging that way
-    const p = reduced ? 0 : Math.sin(t*4)*0.04, [hx, hy] = pt(a1 + want*p), [qx, qy] = pt(a1 - want*0.12);
-    const ux = hx - qx, uy = hy - qy, ul = Math.hypot(ux, uy) || 1, nx = -uy/ul, ny = ux/ul;
-    cx2.fillStyle = ok ? '#78dc8c' : '#e8a33d'; cx2.strokeStyle = 'rgba(0,0,0,.45)'; cx2.lineWidth = 3;
-    cx2.beginPath(); cx2.moveTo(hx + ux/ul*14, hy + uy/ul*14); cx2.lineTo(hx + nx*12, hy + ny*12); cx2.lineTo(hx - nx*12, hy - ny*12); cx2.closePath(); cx2.stroke(); cx2.fill();
-  }
+  drawTrackDots(t);
   const bt = t - S.burst;
   if (bt >= 0 && bt < 0.5){ const e = easeOut(bt/0.5); cx2.strokeStyle = `rgba(120,220,140,${1-e})`; cx2.lineWidth = 4; cx2.beginPath(); cx2.arc(R.x, R.y, 30 + e*80, 0, 7); cx2.stroke(); }
+}
+function sideRing(b){
+  const R = RET(), r = b ? (b.x1 - b.x0)/2 : vw*0.15, rx = clamp(r*2.3, vw*0.3, vw*0.44), ry = rx*0.16;
+  return { cx: R.x, cy: R.y - ry, rx, ry };
+}
+// Where each dot sits on the camera picture. The edge dots ride round the label: at a turn of phi, the
+// label's point at longitude L shows at sin(L + phi) of the half-width from the bottle's middle.
+function dotSpots(){
+  const R = RET(), b = det.box, ph = S.phase, out = {};
+  if (!b) { out.label = { x: R.x, y: R.y, v: 1 }; return out; }
+  const cx = (b.x0 + b.x1)/2, r = (b.x1 - b.x0)/2, bh = b.y1 - b.y0;
+  const m = 16, cl = (x, y) => ({ x: clamp(x, m, vw - m), y: clamp(y, m + 60, vh - m - 70), cut: x < m || x > vw - m || y < m + 60 || y > vh - m - 70 });
+  if (ph === 'label'){
+    out.label = { x: R.x, y: R.y, v: 1 };
+    out.left = { ...cl(b.x0 + r*0.22, R.y), v: 0.5 }; out.right = { ...cl(b.x1 - r*0.22, R.y), v: 0.5 };
+    return out;
+  }
+  // the label dots ride on a ring round the bottle (a turntable seen from a little above), whose front point
+  // is the crosshair: moving round brings an edge dot along the ring into the circle
+  const ring = sideRing(b), phi = ph === 'side' ? S.sidePhi : 0;
+  for (const [id, L] of [['label', 0], ['left', -EDGE], ['right', EDGE]]){
+    const be = L + phi, c = Math.cos(be);
+    out[id] = { ...cl(ring.cx + ring.rx*Math.sin(be), ring.cy + ring.ry*c), v: clamp(0.35 + c*0.9, 0.35, 1) };
+  }
+  out.cap = { ...cl(cx, b.y0 + Math.min(14, bh*0.02)), v: 1 };
+  out.base = { ...cl(cx, b.y1 - Math.min(14, bh*0.02)), v: 1 };
+  return out;
+}
+function drawDot(t, x, y, state, prog, warn, alpha, pop){
+  const r = 11 * (pop ? 1 + 0.45*Math.sin(Math.PI*clamp(pop, 0, 1)) : 1);
+  cx2.save(); cx2.globalAlpha = alpha;
+  if (state === 1){
+    cx2.fillStyle = '#78dc8c'; cx2.strokeStyle = 'rgba(0,0,0,.5)'; cx2.lineWidth = 3;
+    cx2.beginPath(); cx2.arc(x, y, r, 0, 7); cx2.stroke(); cx2.fill();
+    cx2.strokeStyle = '#123'; cx2.lineWidth = 2.6; cx2.lineCap = 'round'; cx2.lineJoin = 'round';
+    cx2.beginPath(); cx2.moveTo(x - r*0.45, y + r*0.02); cx2.lineTo(x - r*0.1, y + r*0.36); cx2.lineTo(x + r*0.5, y - r*0.34); cx2.stroke();
+  } else if (state === 'skip'){
+    cx2.strokeStyle = 'rgba(200,200,200,.6)'; cx2.lineWidth = 2; cx2.setLineDash([3, 3]); cx2.beginPath(); cx2.arc(x, y, r, 0, 7); cx2.stroke();
+  } else {
+    const pulse = reduced ? 0 : 0.5 + 0.5*Math.sin(t*5);
+    cx2.fillStyle = 'rgba(0,0,0,.28)'; cx2.beginPath(); cx2.arc(x, y, r, 0, 7); cx2.fill();
+    for (const [w, c] of [[6, 'rgba(0,0,0,.45)'], [3, warn ? '#e8a33d' : 'rgba(246,231,200,.95)']]){ cx2.strokeStyle = c; cx2.lineWidth = w; cx2.beginPath(); cx2.arc(x, y, r, 0, 7); cx2.stroke(); }
+    if (prog > 0){ cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 5; cx2.lineCap = 'round'; cx2.beginPath(); cx2.arc(x, y, r + 6, -Math.PI/2, -Math.PI/2 + prog*Math.PI*2); cx2.stroke(); }
+    else { cx2.globalAlpha = alpha*(0.25 + 0.35*pulse); cx2.strokeStyle = 'rgba(246,231,200,1)'; cx2.lineWidth = 2; cx2.beginPath(); cx2.arc(x, y, r + 5 + 3*pulse, 0, 7); cx2.stroke(); }
+  }
+  cx2.restore();
+}
+function drawTrackDots(t){
+  const sp = dotSpots(), ph = S.phase, warn = t - (S.dotWarn || -9) < 0.4;
+  const prog = (id) => {
+    if (S.dots[id]) return 0;
+    if (ph === 'label' && id === 'label') return clamp(S.hold/(HOLD*1.4), 0, 1);
+    if (ph === 'back' && (id === 'cap' || id === 'base')) return clamp(S.hold/HOLD, 0, 1);
+    if (ph === 'side' && (id === 'left' || id === 'right')) return clamp((S.sideHold?.[id] || 0)/SIDE_HOLD, 0, 1);
+    return 0;
+  };
+  const live = (id) => (ph === 'label' && id === 'label') || (ph === 'back' && (id === 'cap' || id === 'base')) || (ph === 'side' && id === S.target);
+  if (ph === 'side' || ph === 'check'){
+    const g = sideRing(det.box);
+    for (const [w, c] of [[5, 'rgba(0,0,0,.35)'], [2, 'rgba(246,231,200,.45)']]){ cx2.strokeStyle = c; cx2.lineWidth = w; cx2.beginPath(); cx2.ellipse(g.cx, g.cy, g.rx, g.ry, 0, 0, Math.PI); cx2.stroke(); }
+  }
+  for (const id of DOT_IDS){
+    const p = sp[id]; if (!p) continue;
+    if (ph === 'label' && id === 'label') continue;   // the crosshair is this dot
+    const pop = S.dotPop && S.dotPop.id === id ? (t - S.dotPop.t)/0.35 : 0;
+    drawDot(t, p.x, p.y, S.dots[id], prog(id), warn && live(id), p.v, pop > 0 && pop < 1 ? pop : 0);
+    // a dot pushed off the picture shows an arrow out towards where it is
+    if (p.cut && !S.dots[id]){
+      const R = RET(), dx = p.x - R.x, dy = p.y - R.y, d = Math.hypot(dx, dy) || 1, ux = dx/d, uy = dy/d;
+      const ax = p.x - ux*22, ay = p.y - uy*22;
+      cx2.fillStyle = '#e8a33d'; cx2.beginPath(); cx2.moveTo(ax + ux*8, ay + uy*8); cx2.lineTo(ax - uy*6 - ux*4, ay + ux*6 - uy*4); cx2.lineTo(ax + uy*6 - ux*4, ay - ux*6 - uy*4); cx2.closePath(); cx2.fill();
+    }
+  }
+  drawDotMap(t);
+}
+// A small bottle in the corner with the five dots: which parts are done and which are left.
+function drawDotMap(t){
+  const x = vw - 34, y = 112, s = 1;
+  cx2.save();
+  cx2.fillStyle = 'rgba(0,0,0,.4)'; cx2.beginPath(); cx2.roundRect ? cx2.roundRect(x - 24, y - 12, 48, 98, 12) : cx2.rect(x - 24, y - 12, 48, 98); cx2.fill();
+  cx2.strokeStyle = 'rgba(246,231,200,.6)'; cx2.lineWidth = 1.5; cx2.beginPath();
+  cx2.moveTo(x - 4*s, y); cx2.lineTo(x - 4*s, y + 18); cx2.quadraticCurveTo(x - 14, y + 24, x - 14, y + 34); cx2.lineTo(x - 14, y + 78);
+  cx2.lineTo(x + 14, y + 78); cx2.lineTo(x + 14, y + 34); cx2.quadraticCurveTo(x + 14, y + 24, x + 4, y + 18); cx2.lineTo(x + 4, y); cx2.closePath(); cx2.stroke();
+  cx2.fillStyle = 'rgba(246,231,200,.12)'; cx2.fillRect(x - 13, y + 42, 26, 22);
+  const at = { cap: [x, y + 2], label: [x, y + 53], left: [x - 10, y + 53], right: [x + 10, y + 53], base: [x, y + 75] };
+  for (const id of DOT_IDS){
+    const [px, py] = at[id], st = S.dots[id];
+    cx2.beginPath(); cx2.arc(px, py, 3.6, 0, 7);
+    if (st === 1){ cx2.fillStyle = '#78dc8c'; cx2.fill(); }
+    else { cx2.strokeStyle = st === 'skip' ? 'rgba(200,200,200,.5)' : 'rgba(246,231,200,.95)'; cx2.lineWidth = 1.5; cx2.stroke(); }
+  }
+  cx2.restore();
 }
 // The crosshair: fixed in the middle of the screen. Green when it's on the dot at the right distance;
 // the ring fills while you hold, and spins while the pictures are checked.
 function drawCrosshair(t){
   const R = RET(), aiming = S.phase === 'back' || S.phase === 'label' || S.phase === 'side';
   const on = aiming && S.ok, col = on ? '#78dc8c' : 'rgba(246,231,200,.95)';
-  const f = aiming ? clamp(S.hold/(S.phase === 'side' ? SIDE_HOLD : HOLD), 0, 1) : 0;
+  const side = S.phase === 'side', f = aiming && !side ? clamp(S.hold/(S.phase === 'label' ? HOLD*1.4 : HOLD), 0, 1) : 0;
   for (const [w, c] of [[8, 'rgba(0,0,0,.45)'], [3.5, col]]){
     cx2.strokeStyle = c; cx2.lineWidth = w; cx2.lineCap = 'round';
     cx2.beginPath(); cx2.arc(R.x, R.y, 30, 0, 7); cx2.stroke();
+    if (side) continue;
     cx2.beginPath();
     for (const [sx, sy] of [[1,0],[-1,0],[0,1],[0,-1]]){ cx2.moveTo(R.x + sx*38, R.y + sy*38); cx2.lineTo(R.x + sx*56, R.y + sy*56); cx2.moveTo(R.x + sx*8, R.y + sy*8); cx2.lineTo(R.x + sx*18, R.y + sy*18); }
     cx2.stroke();
@@ -959,7 +1060,7 @@ function drawDebug(t){
     `seen ${d ? `x ${f2(d.x0/vw)}-${f2(d.x1/vw)} y ${f2(d.y0/vh)}-${f2(d.y1/vh)}` : 'nothing'}  ${det.off?'model off':Math.round(det.ms)+'ms'}  placed ${S.ok?'yes':'no'}`,
     `still ${S.steadyOk?'ok':'no'} (move ${f1(vis.moving)} diff ${f1(vis.diff)})  sharp ${f2(S.sc)}/${f2(S.sMax)} ${S.sharpOk?'ok':'no'}`,
     `camera ${sw}x${sh}  x${f1(nativeScale())}  pitch ${f1(pitch())}  roll ${f1(roll())}`,
-    `side ${S.sideDir||'–'} turn ${f2(S.sidePhi)} match ${f2(S.sideScore)} sides ${(S.sides||[]).map(x=>f2(x.angle)).join(',')||'–'}`,
+    `dots ${DOT_IDS.map(k=>k[0]+(S.dots[k]===1?'+':S.dots[k]?'~':'-')).join('')} turn ${f2(S.sidePhi)} match ${f2(S.sideScore)} rate ${f2(S.rate)} sides ${(S.sides||[]).map(x=>f2(x.angle)).join(',')||'–'}`,
     `whole ${S.whole ? S.whole.c.width+'x'+S.whole.c.height : '–'}  label ${S.label ? S.label.c.width+'x'+S.label.c.height : '–'}`,
     `check ${v ? v.state : '–'} ${v && v.why || ''}${v && v.err ? ' '+v.err.slice(0,30) : ''}${b ? ` top ${f2(b.top)} base ${f2(b.bot)}` : ''}`
   ];
