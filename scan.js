@@ -34,7 +34,7 @@ function hintTick(t){
   let show = false;
   if (S && hintText && !['check','done','next'].includes(S.phase)){
     if (!S.stuckAt || S.hold > 0.05) S.stuckAt = t;   // any progress starts the wait again
-    show = t - S.stuckAt > 3 || (!!S.retake && t - S.t0 < 2.5) || (t < introUntil && S.phase === 'back') || (S.phase === 'label' && S.stepIn && t - S.stepIn < 2.2);
+    show = t - S.stuckAt > 3 || (S.phase === 'label' && !S.ok && t - (S.stepIn||0) > LABEL_IN) || (!!S.retake && t - S.t0 < 2.5) || (t < introUntil && S.phase === 'back') || false;
   }
   if (show !== hintShown){ hintShown = show; hintEl.classList.toggle('on', show); }
 }
@@ -590,6 +590,27 @@ function stepAim(t, dt, kind){
   return S.hold >= HOLD && S.cand;
 }
 
+// Step 2. Close up, a phone shakes and refocuses all the time, so this step doesn't wait for a still, sharp
+// moment: once the bottle is close it keeps the sharpest picture from a short window and moves on. It never
+// waits more than a few seconds: with no label picture the bottle is still saved.
+const LABEL_IN = 1.8, LABEL_HOLD = 0.9, LABEL_MAX = 10;
+function stepLabel(t, dt){
+  const R = RET(), since = t - (S.stepIn || S.t0);
+  if (since < LABEL_IN){ S.ok = false; S.hold = 0; return false; }   // "Now the label" is showing
+  const [placed] = placeCheck('label');
+  S.ok = placed;
+  if (placed){
+    S.hold += dt;
+    if (t - S.lastSharp > 0.08){
+      S.lastSharp = t; S.sc = mode === 'demo' ? 1 : sharpNative(R.x, R.y);
+      if ((!S.cand || S.sc > S.candSc) && t - S.lastGrab > 0.15){ S.cand = grabShot('label'); S.candSc = S.sc; S.lastGrab = t; }
+    }
+  } else S.hold = Math.max(0, S.hold - dt*0.5);
+  hint(placed ? 'Hold still' : 'Move closer');
+  if (S.hold >= LABEL_HOLD && S.cand) return true;
+  if (since > LABEL_MAX){ S.cand = S.cand || null; return true; }   // never stuck here
+  return false;
+}
 // A picture straight from the camera at its full resolution: for the label, a crop round it; for the
 // whole bottle, a strip the full height of the view.
 function grabShot(kind, bx){
@@ -1007,7 +1028,7 @@ function step(t, dt){
     if (stepNet(t, dt)){ verifyWhole(S.whole); S.phase = 'check'; S.t0 = t; clink(false); buzz(10); }
   }
   else if (S.phase === 'label'){
-    if (stepAim(t, dt, 'label')){ S.label = S.cand; dotDone('label'); clink(false); buzz(10); S.burst = t; S.phase = 'check'; S.t0 = t; }
+    if (stepLabel(t, dt)){ S.label = S.cand; dotDone('label'); clink(false); buzz(10); S.burst = t; S.phase = 'check'; S.t0 = t; }
   }
   else if (S.phase === 'back'){
     if (stepAim(t, dt, 'whole')){
@@ -1355,11 +1376,11 @@ function outlineHW(f){
   if (f < 0.42){ const u = (f - 0.28)/0.14; return 0.30 + 0.70*(1 - Math.pow(1 - u, 2)); }   // shoulders
   return 1;                                                   // body
 }
-function outlinePath(ctx, O){
+function outlinePath(ctx, O, keep){
   const N = 60, pts = [];
   for (let i = 0; i <= N; i++){ const f = i/N; pts.push([O.bw*outlineHW(f), O.top + f*O.h]); }
   const rc = O.bw*0.18;
-  ctx.beginPath(); ctx.moveTo(O.cx - pts[0][0], pts[0][1]);
+  if (!keep) ctx.beginPath(); ctx.moveTo(O.cx - pts[0][0], pts[0][1]);
   for (const [x, y] of pts) ctx.lineTo(O.cx + x, y === O.top + O.h ? y - rc : y);
   ctx.quadraticCurveTo(O.cx + O.bw, O.top + O.h, O.cx + O.bw - rc, O.top + O.h);
   ctx.lineTo(O.cx - O.bw + rc, O.top + O.h);
@@ -1373,7 +1394,7 @@ function dimOutside(path){
 function drawBottleGuide(t){
   const O = OUTLINE(), on = S.ok, f = clamp(S.hold/HOLD, 0, 1);
   const pulse = det.box || reduced ? 0 : 0.5 + 0.5*Math.sin(t*3);
-  dimOutside(() => outlinePath(cx2, O));
+  dimOutside(() => outlinePath(cx2, O, true));
   cx2.save(); cx2.lineJoin = 'round';
   outlinePath(cx2, O);
   cx2.setLineDash(on ? [] : [14, 9]);
@@ -1385,10 +1406,36 @@ function drawBottleGuide(t){
   cx2.restore();
 }
 function labelRect(){ const w = vw*0.8, h = Math.min(vh*0.42, w*1.15), c = RET(); return { x: c.x - w/2, y: c.y - h/2, w, h, r: 18 }; }
-function rrect(ctx, r){ ctx.beginPath(); ctx.roundRect ? ctx.roundRect(r.x, r.y, r.w, r.h, r.r) : ctx.rect(r.x, r.y, r.w, r.h); }
+function rrect(ctx, r, keep){ if (!keep) ctx.beginPath(); ctx.roundRect ? ctx.roundRect(r.x, r.y, r.w, r.h, r.r) : ctx.rect(r.x, r.y, r.w, r.h); }
+function drawStepChange(t, k){
+  const O = OUTLINE(), R = RET();
+  cx2.save();
+  if (k < 0.45){   // step 1 done: the outline full and green, with a tick
+    const a = 1;
+    outlinePath(cx2, O); cx2.fillStyle = 'rgba(120,220,140,.28)'; cx2.fill(); cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 6; cx2.stroke();
+    const r = 44*easeOut(k/0.15);
+    cx2.fillStyle = '#78dc8c'; cx2.strokeStyle = 'rgba(0,0,0,.45)'; cx2.lineWidth = 4; cx2.globalAlpha = a;
+    cx2.beginPath(); cx2.arc(R.x, R.y, r, 0, 7); cx2.stroke(); cx2.fill();
+    cx2.strokeStyle = '#123'; cx2.lineWidth = 7; cx2.lineCap = 'round'; cx2.lineJoin = 'round';
+    cx2.beginPath(); cx2.moveTo(R.x - r*0.42, R.y + r*0.02); cx2.lineTo(R.x - r*0.1, R.y + r*0.34); cx2.lineTo(R.x + r*0.45, R.y - r*0.3); cx2.stroke();
+  } else {          // then the outline opens out into the label frame, and the words say so
+    const e = ease((k - 0.45)/0.35), L = labelRect();
+    const o = { x: O.cx - O.bw, y: O.top + O.h*0.42, w: O.bw*2, h: O.h*0.58 };
+    const F = { x: lerp(o.x, L.x, e), y: lerp(o.y, L.y, e), w: lerp(o.w, L.w, e), h: lerp(o.h, L.h, e), r: L.r };
+    cx2.globalAlpha = 1 - e; outlinePath(cx2, O); cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 4; cx2.stroke();
+    cx2.globalAlpha = 1; rrect(cx2, F); cx2.strokeStyle = 'rgba(246,231,200,.95)'; cx2.lineWidth = 4; cx2.stroke();
+    const ta = clamp((k - 0.45)/0.15, 0, 1);
+    cx2.globalAlpha = ta; cx2.textAlign = 'center'; cx2.textBaseline = 'middle';
+    cx2.fillStyle = 'rgba(18,12,7,.7)'; const bw = 250, bh = 86; rrect(cx2, { x: R.x - bw/2, y: R.y - bh/2, w: bw, h: bh, r: 20 }); cx2.fill();
+    cx2.fillStyle = '#f6e7c8'; cx2.font = '700 28px -apple-system, system-ui, sans-serif'; cx2.fillText('Now the label', R.x, R.y - 13);
+    cx2.fillStyle = '#c9b48e'; cx2.font = '600 17px -apple-system, system-ui, sans-serif'; cx2.fillText('Move closer to it', R.x, R.y + 20);
+  }
+  cx2.restore();
+}
 function drawLabelFrame(t){
-  const L = labelRect(), on = S.phase === 'label' && S.ok, f = S.phase === 'label' ? clamp(S.hold/HOLD, 0, 1) : 1;
-  dimOutside(() => rrect(cx2, L));
+  if (S.phase === 'label' && t - (S.stepIn || 0) < LABEL_IN) return drawStepChange(t, (t - (S.stepIn || 0))/LABEL_IN);
+  const L = labelRect(), on = S.phase === 'label' && S.ok, f = S.phase === 'label' ? clamp(S.hold/LABEL_HOLD, 0, 1) : 1;
+  dimOutside(() => rrect(cx2, L, true));
   cx2.save(); cx2.lineCap = 'round';
   const col = on || S.phase === 'check' ? '#78dc8c' : 'rgba(246,231,200,.95)', k = Math.min(46, L.w*0.16);
   for (const [w, c] of [[9, 'rgba(0,0,0,.45)'], [4.5, col]]){

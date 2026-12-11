@@ -76,3 +76,5 @@
 #scanner .sc-step[data-on="back"] .s1,#scanner .sc-step[data-on="label"] .s2{background:#f6e7c8;color:#1b1006}
 #scanner .sc-step[data-on="back"] .s1 b,#scanner .sc-step[data-on="label"] .s2 b{background:#1b1006;color:#f6e7c8}
 #scanner .sc-step[data-on="label"] .s1{color:#78dc8c}
+#scanner .sc-step[data-on="label"] .s1 b{font-size:0;background:#78dc8c}
+#scanner .sc-step[data-on="label"] .s1 b::after{content:"\2713";font-size:14px;color:#1b1006}
