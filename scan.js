@@ -456,7 +456,7 @@ function analyse(t){
    Where the bottle is comes from the cut-out model itself, a few times a second, looking at the spot under
    the crosshair: busy kitchens and door frames don't fool it. */
 const HOLD = 0.45;                 // seconds of steady, sharp aiming that a picture needs
-const CLOSE = 0.55;                // the label step wants the bottle at least this share of the view's width
+const CLOSE = 0.55, LABEL_W = 0.5;                // the label step wants the bottle at least this share of the view's width
 
 // Sharpness at the camera's own resolution: a small patch under the crosshair, scored by how much fine
 // detail it has compared with its contrast. Only compared within one step, so any label works.
@@ -536,7 +536,14 @@ function placeCheck(kind){
   if (det.off){   // no model on this phone: go by time and stillness alone
     return kind === 'label' ? [true, 'Hold still'] : [now() - S.t0 > 1.8, 'Pull back slowly'];
   }
-  if (!b) return [false, kind === 'label' ? 'Aim at the label' : 'Keep it in the middle'];
+  if (kind === 'label'){
+    // Close up, the model often loses the bottle or sees it wider than the view. Either is fine here: we know
+    // which bottle it is from step 1. Too far away is the only thing to fix.
+    if (b && (b.x1 - b.x0) < vw*LABEL_W) return [false, 'Move closer'];
+    if (!b && now() - S.t0 < 1.2) return [false, 'Move closer'];
+    return [true, 'Hold still'];
+  }
+  if (!b) return [false, 'Keep it in the middle'];
   // (a tipped phone is not asked about: the saved bottle is straightened afterwards)
   const w = (b.x1 - b.x0)/vw;
   if (kind === 'label'){
@@ -565,12 +572,12 @@ function stepAim(t, dt, kind){
   const R = RET();
   const [placed, words] = placeCheck(kind);
   S.ok = placed;
-  S.steadyOk = mode==='demo' || (vis.moving < 0.9 && vis.diff < 10);
+  S.steadyOk = mode==='demo' || (kind === 'label' ? vis.moving < 0.95 && vis.diff < 22 : vis.moving < 0.9 && vis.diff < 10);
   if (placed && t - S.lastSharp > 0.08){
     S.lastSharp = t; S.sc = sharpNative(R.x, R.y);
     S.sMax = Math.max(S.sMax*Math.pow(0.97, t - (S.sMaxT||t)), S.sc); S.sMaxT = t;
   }
-  S.sharpOk = S.sc > 0 && S.sc >= S.sMax*(kind === 'label' ? 0.9 : 0.85);
+  S.sharpOk = S.sc > 0 && S.sc >= S.sMax*(kind === 'label' ? 0.75 : 0.85);
   const good = placed && S.steadyOk && S.sharpOk;
   if (good){
     S.hold += dt;
@@ -580,7 +587,7 @@ function stepAim(t, dt, kind){
   // fill the screen with the label, hold still; pull back slowly, hold still.
   if (placed && !S.steadyOk) S.dotWarn = t;
   hint(placed ? (S.steadyOk ? 'Hold still' : 'Slower') : kind === 'label' ? (words === 'Back a little' ? 'Back a little' : 'Move closer') : det.box ? words : 'Line up the bottle');
-  return S.hold >= (kind === 'label' ? HOLD*1.4 : HOLD) && S.cand;
+  return S.hold >= HOLD && S.cand;
 }
 
 // A picture straight from the camera at its full resolution: for the label, a crop round it; for the
@@ -625,7 +632,7 @@ function retakeIfBad(){
   if ((S.tries = (S.tries || 0) + 1) > 2){ v.state = 'ok'; return false; } // asked twice: keep the best there is
   if (v.why === 'base') S.tightBot = (S.tightBot||0) + 1; else if (v.why !== 'shape') S.tight = (S.tight||0) + 1;
   S.retake = v.why;   // no new words: it just asks for a little more pulling back
-  S.whole = null; S.label = null; S.sides = []; S.verify = null; dotsReset(['cap', 'base', 'left', 'right', 'label']); buzz([30,60,30]); startStep('back');
+  S.whole = null; S.sides = []; S.verify = null; dotsReset(['cap', 'base', 'left', 'right']); buzz([30,60,30]); startStep('back');
   return true;
 }
 
@@ -1000,16 +1007,15 @@ function step(t, dt){
     if (stepNet(t, dt)){ verifyWhole(S.whole); S.phase = 'check'; S.t0 = t; clink(false); buzz(10); }
   }
   else if (S.phase === 'label'){
-    if (retakeIfBad()) {}
-    else if (stepAim(t, dt, 'label')){ S.label = S.cand; dotDone('label'); clink(false); buzz(10); S.burst = t; S.phase = 'check'; S.t0 = t; }
+    if (stepAim(t, dt, 'label')){ S.label = S.cand; dotDone('label'); clink(false); buzz(10); S.burst = t; S.phase = 'check'; S.t0 = t; }
   }
   else if (S.phase === 'back'){
     if (stepAim(t, dt, 'whole')){
       S.whole = S.cand; S.whole.box = det.box ? { ...det.box } : null; sideRef(S.whole);
       clink(false); buzz(10); S.burst = t; verifyWhole(S.whole); S.retake = ''; S.sides = [];
       dotDone('cap'); dotDone('base');
-      // step 2, the label close up; the cut-out check runs meanwhile
-      startStep('label'); S.stepIn = t;
+      // step 2, the label close up (the cut-out check runs meanwhile); a redo of step 1 keeps the label
+      if (S.label){ S.phase = 'check'; S.t0 = t; } else { startStep('label'); S.stepIn = t; }
     }
   }
   else if (S.phase === 'side'){
@@ -1378,10 +1384,10 @@ function drawBottleGuide(t){
   }
   cx2.restore();
 }
-function labelRect(){ const w = vw*0.88, h = Math.min(vh*0.42, w*1.15), c = RET(); return { x: c.x - w/2, y: c.y - h/2, w, h, r: 18 }; }
+function labelRect(){ const w = vw*0.8, h = Math.min(vh*0.42, w*1.15), c = RET(); return { x: c.x - w/2, y: c.y - h/2, w, h, r: 18 }; }
 function rrect(ctx, r){ ctx.beginPath(); ctx.roundRect ? ctx.roundRect(r.x, r.y, r.w, r.h, r.r) : ctx.rect(r.x, r.y, r.w, r.h); }
 function drawLabelFrame(t){
-  const L = labelRect(), on = S.phase === 'label' && S.ok, f = S.phase === 'label' ? clamp(S.hold/(HOLD*1.4), 0, 1) : 1;
+  const L = labelRect(), on = S.phase === 'label' && S.ok, f = S.phase === 'label' ? clamp(S.hold/HOLD, 0, 1) : 1;
   dimOutside(() => rrect(cx2, L));
   cx2.save(); cx2.lineCap = 'round';
   const col = on || S.phase === 'check' ? '#78dc8c' : 'rgba(246,231,200,.95)', k = Math.min(46, L.w*0.16);
