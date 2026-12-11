@@ -2,6 +2,7 @@
    Runs in the worker, or on the page if the worker can't start. Everything stays on the phone. */
 import { InteractiveSegmenterLegacy } from './mediapipe/vision_bundle.mjs';
 import { finish, component } from './cutout-core.mjs';
+import { crown } from './cutout-u2.mjs';
 
 const here = (p) => new URL(p, import.meta.url).href;
 let segP = null;
@@ -87,14 +88,23 @@ export function climbNeck(seg, img, m, kp) {
 }
 
 // rgba: Uint8ClampedArray (w x h). kp: {x, y} 0..1 on the bottle. alpha: optional kept transparency.
-export async function cutout({ rgba, w, h, kp, alpha, maxH }) {
+// crown: false skips the second model (during a scan, where speed matters; the shelf redoes it after).
+export async function cutout({ rgba, w, h, kp, alpha, maxH, crown: useCrown = true }) {
   const seg = await segmenter();
   const img = new ImageData(new Uint8ClampedArray(rgba), w, h);
   const m = segmentAt(seg, img, kp);
   if (!m) throw new Error('the model gave no outline');
-  // The model often leaves out a dark neck and cap. Climb from the shoulders: ask again just above the top
-  // of what's found so far, keep what it finds there if it is a narrower piece standing centred on top,
-  // and go on up from that piece. A miss (clear glass, a gap) skips a little higher once.
-  try { climbNeck(seg, img, m, kp); } catch {}
-  return finish({ rgba, w, h, mask: m.mask, mw: m.mw, mh: m.mh, kp, alpha, maxH: maxH || 900 });
+  // The first model often leaves out a dark neck or a pale cap. The second model (whole-object) finds
+  // what stands on top of the shoulders and drops anything off to the side. Without it (no download yet),
+  // climb from the shoulders with the first model: ask again just above the top of what's found so far.
+  let crowned = null;
+  if (useCrown) {
+    const keep = new Float32Array(m.mask);
+    try { crowned = await crown({ rgba, w, h, mask: m.mask, mw: m.mw, mh: m.mh, kp }); }
+    catch (e) { m.mask.set(keep); crowned = { done: false, why: 'load', err: String(e && e.message || e) }; }
+  }
+  if (!crowned || (!crowned.done && crowned.why !== 'nothing on top')) { try { climbNeck(seg, img, m, kp); } catch {} }
+  const out = finish({ rgba, w, h, mask: m.mask, mw: m.mw, mh: m.mh, kp, alpha, maxH: maxH || 900 });
+  out.crown = crowned ? (crowned.why === 'load' ? 'failed' : 'ran') : 'skipped';
+  return out;
 }

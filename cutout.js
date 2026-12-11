@@ -3,7 +3,7 @@
    window.MMCutout.run(onDone)  onDone(rec) is called after each bottle is re-cut. */
 (() => {
   "use strict";
-  const VERSION = 3, MAX_TRIES = 3, JOB_MS = 120000;
+  const VERSION = 4, MAX_TRIES = 3, JOB_MS = 120000;
   let worker = null, workerTried = false, seq = 0, running = false, again = false;
   const waiting = new Map();
 
@@ -105,7 +105,10 @@
         throw new Error(e2.message === e1.message || e1.message === "no helper" ? e2.message : `${e1.message}; ${e2.message}`);
       }
     }
-    return { cut: await toPng(out), ar: out.w / out.h, cutV: VERSION, cutAngle: out.angle, cutErr: "" };
+    // if the second model couldn't be fetched (offline), keep this cut but try again another time
+    const full = out.crown !== "failed";
+    return { cut: await toPng(out), ar: out.w / out.h, cutV: full ? VERSION : VERSION - 0.5, cutAngle: out.angle, cutErr: "",
+             ...(full ? {} : { cutTries: (rec.cutTries || 0) + 1 }) };
   }
 
   const needs = (r) => (r.cutV || 0) < VERSION && (r.cutTries || 0) < MAX_TRIES && (r.src || r.cut);
@@ -135,11 +138,12 @@
   async function cutCanvas(canvas, kp, maxH = 1600) {
     const w = canvas.width, h = canvas.height;
     const rgba = canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
-    const job = { rgba, w, h, kp, alpha: null, maxH };
+    // quick: the first model only. The saved bottle is marked so the shelf finishes it (neck and cap) after the scan.
+    const job = { rgba, w, h, kp, alpha: null, maxH, crown: false };
     let out;
     try { out = await inWorker(job); }
     catch (e1) { out = await onPage(job); }
-    return { cut: await toPng(out), ar: out.w / out.h, cutV: VERSION, cutAngle: out.angle, box: out.box };
+    return { cut: await toPng(out), ar: out.w / out.h, cutV: VERSION - 0.5, cutAngle: out.angle, box: out.box };
   }
   // Where the bottle under the crosshair is in a small picture of the view (used live while scanning).
   async function detect(canvas, kp) {

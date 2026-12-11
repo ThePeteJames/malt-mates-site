@@ -597,7 +597,7 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 .mm-sheet .mm-cut { color: var(--teal-deep); }
 
 /* the bottle, big, and the full-screen view with pinch to zoom */
-.mm-bottle-btn { display: block; padding: 0; border: 0; background: none; cursor: zoom-in; -webkit-tap-highlight-color: transparent; }
+.mm-bottle-btn { position: relative; touch-action: pan-y; display: block; padding: 0; border: 0; background: none; cursor: zoom-in; -webkit-tap-highlight-color: transparent; }
 .mm-sheet .mm-bottle-btn img { display: block; height: min(62dvh, 560px); max-width: 86vw; width: auto; object-fit: contain; }
 .mm-sheet #detail-tip { margin-top: .1rem; }
 .mm-view { position: fixed; inset: 0; z-index: 70; background: #0e0b08; overflow: hidden; touch-action: none; }
@@ -613,3 +613,13 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 .mm-view-back { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 12px); left: 12px; height: 40px; padding: 0 1rem;
   border-radius: 999px; border: 0; background: rgba(0,0,0,.55); color: #f6e7c8; font-family: var(--brand-sans); font-weight: 600; font-size: .9rem; cursor: pointer; }
 .mm-view-back[hidden] { display: none; }
+
+/* the bottle, turned by a thumb: drawn on a canvas over the photo, shown only while it's turned */
+.mm-turn { position: absolute; left: 0; top: 0; pointer-events: none; opacity: 0; }
+.mm-turn.on { opacity: 1; }
+.mm-bottle-btn.turned img, .mm-view-stage.turned img { visibility: hidden; }
+.mm-view-stage .mm-turn { transform-origin: 0 0; will-change: transform; }
+.mm-view.anim .mm-view-stage .mm-turn { transition: transform .25s var(--ease); }
+.mm-share { display: block; margin: .2rem auto .6rem; padding: .35rem .8rem; border: 0; background: none; color: var(--teal-deep);
+  font: 600 .85rem/1.2 var(--brand-sans, inherit); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.mm-share[hidden] { display: none; }

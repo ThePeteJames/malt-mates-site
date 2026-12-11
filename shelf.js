@@ -1192,6 +1192,8 @@
     $("#detail-sub").textContent = bottleSub(b);
     showCutNote(b);
     showLabel(b);
+    loadDetailTurn();
+    showShare(b);
     detail.hidden = false;
     requestAnimationFrame(() => requestAnimationFrame(() => detail.classList.add("open")));
     haptic("light");
@@ -1202,6 +1204,51 @@
     detail.classList.remove("open");
     setTimeout(() => { if (openIdx < 0) detail.hidden = true; }, 280);
   }
+  /* ---- sharing the photos a scan took (the whole bottle and the label close-up), through the phone's share sheet ---- */
+  function scanFiles(b) {
+    const out = [], stamp = new Date(b.createdAt || Date.now()).toISOString().slice(0, 16).replace(/[:T]/g, "-");
+    const add = (blob, name) => { if (blob && blob.size) out.push(new File([blob], `maltmates-${stamp}-${name}.${/png/.test(blob.type) ? "png" : "jpg"}`, { type: blob.type || "image/jpeg" })); };
+    add(b.src, "bottle"); add(b.label, "label"); add(b.cut, "cutout");
+    return out;
+  }
+  function showShare(b) {
+    const btn = $("#detail-share"); let ok = false;
+    try { const f = b && scanFiles(b); ok = !!(f && f.length && navigator.canShare && navigator.canShare({ files: f })); } catch {}
+    btn.hidden = !ok;
+  }
+  $("#detail-share").addEventListener("click", async () => {
+    const b = books[openIdx]; if (!b) return;
+    try { await navigator.share({ files: scanFiles(b), title: "Maltmates scan" }); } catch {}
+  });
+
+  /* ---- turning the bottle with a thumb (a bottle is round: its photo is wrapped round its own outline) ---- */
+  const dImg = $("#detail-img"), dCan = $("#detail-turn"), dBtn = $("#detail-open");
+  const turnOK = !!window.MMTurn && !!document.createElement("canvas").getContext;
+  const showTurn = (can, btn) => (phi) => { const on = Math.abs(phi) > 0.003; can.classList.toggle("on", on); btn?.classList.toggle("turned", on); };
+  const dTurn = turnOK ? MMTurn.attach(dCan, { maxH: 760, limit: 0.6, onAngle: showTurn(dCan, dBtn) }) : null;
+  function placeOver(can, img) { can.style.left = img.offsetLeft + "px"; can.style.top = img.offsetTop + "px"; can.style.width = img.offsetWidth + "px"; can.style.height = img.offsetHeight + "px"; }
+  function loadDetailTurn() {
+    if (!dTurn) return;
+    dTurn.reset(true); dCan.classList.remove("on"); dBtn.classList.remove("turned");
+    const go = () => {
+      if (openIdx < 0 || !dImg.naturalWidth) return;
+      try { if (!dTurn.load(dImg)) return; } catch { return; }
+      requestAnimationFrame(() => placeOver(dCan, dImg));
+      // show the turn on its own the first few times, so it's plain it can be done
+      const n = +(localStorage.getItem("mm-turn-shown") || 0);
+      if (n < 4) { localStorage.setItem("mm-turn-shown", n + 1); setTimeout(() => { if (openIdx >= 0) dTurn.wiggle(); }, 350); }
+    };
+    dImg.onload = go;
+    if (dImg.complete && dImg.naturalWidth) go();
+  }
+  let dSuppress = false;
+  dBtn.addEventListener("pointerdown", (e) => { if (dTurn) dTurn.start(e.clientX, e.clientY); });
+  dBtn.addEventListener("pointermove", (e) => { if (dTurn && dTurn.move(e.clientX, e.clientY)) { e.preventDefault(); dBtn.setPointerCapture?.(e.pointerId); } });
+  const dEnd = () => { if (dTurn && dTurn.end()) dSuppress = true; };
+  dBtn.addEventListener("pointerup", dEnd);
+  dBtn.addEventListener("pointercancel", () => dTurn?.cancel());
+  addEventListener("resize", () => { if (openIdx >= 0) placeOver(dCan, dImg); });
+
   /* ---- the bottle, close up: pinch or double-tap to zoom, tap the label to read it ---- */
   let labelUrl = "", openRec = null;
   function showLabel(b) {
@@ -1209,7 +1256,7 @@
     openRec = b || null;
     if (b && b.label) labelUrl = URL.createObjectURL(b.label);
     $("#detail-tip").hidden = false;
-    $("#detail-tip").textContent = labelUrl ? "Tap the label to read it, or the bottle to zoom in" : "Tap the bottle to zoom in";
+    $("#detail-tip").textContent = (window.MMTurn ? "Drag sideways to turn it. " : "") + (labelUrl ? "Tap the label to read it, or the bottle to zoom in." : "Tap the bottle to zoom in.");
   }
   // Where the label sits on the cut-out bottle, top to bottom: the crosshair's height during the scan.
   function labelBand(b) {
@@ -1221,9 +1268,12 @@
   }
   const view = $("#bottleview"), stage = $("#view-stage"), vimg = $("#view-img");
   const Z = { s: 1, x: 0, y: 0, showing: "bottle", ptrs: new Map(), pinch: null, pan: null, tap: null, lastTap: 0, tapTimer: 0 };
+  const vCan = $("#view-turn");
+  const vTurn = turnOK ? MMTurn.attach(vCan, { maxH: 1100, limit: 0.6, onAngle: showTurn(vCan, stage) }) : null;
   function applyZ(anim) {
     view.classList.toggle("anim", !!anim);
     vimg.style.transform = `translate(${Z.x}px, ${Z.y}px) scale(${Z.s})`;
+    if (vTurn) { placeOver(vCan, vimg); vCan.style.transform = vimg.style.transform; }
   }
   // keep the picture on screen: centred when smaller than the screen, no gaps at the edges when bigger
   function clampZ() {
@@ -1245,8 +1295,11 @@
     vimg.alt = which === "label" ? "The bottle's label, close up" : "The bottle";
     $("#view-back").hidden = which !== "label";
     $("#view-tip").textContent = which === "label" ? "Pinch or double-tap to zoom"
-      : labelUrl ? "Tap the label to read it · pinch to zoom" : "Pinch or double-tap to zoom";
-    resetZ(); vimg.onload = () => { resetZ(); };
+      : (vTurn ? "Drag sideways to turn it · " : "") + (labelUrl ? "tap the label to read it · pinch to zoom" : "pinch to zoom");
+    if (vTurn) { vTurn.reset(true); vCan.classList.remove("on"); }
+    const ready = () => { resetZ(); if (vTurn && which === "bottle") { try { vTurn.load(vimg); } catch {} placeOver(vCan, vimg); } };
+    resetZ(); vimg.onload = ready;
+    if (vimg.complete && vimg.naturalWidth) ready();
   }
   function openView(which) { if (openIdx < 0) return; view.hidden = false; showView(which); haptic("light"); }
   function closeView() { view.hidden = true; }
@@ -1260,6 +1313,7 @@
   }
   $("#detail-open").addEventListener("click", (e) => {
     if (openIdx < 0) return;
+    if (dSuppress) { dSuppress = false; return; }   // that was a turn, not a tap
     const r = $("#detail-img").getBoundingClientRect(), fy = (e.clientY - r.top) / r.height;
     const [a, b] = labelBand(openRec);
     openView(labelUrl && e.clientY && fy >= a && fy <= b ? "label" : "bottle");
@@ -1267,8 +1321,12 @@
   stage.addEventListener("pointerdown", (e) => {
     stage.setPointerCapture?.(e.pointerId);
     Z.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (Z.ptrs.size === 1) { Z.tap = { x: e.clientX, y: e.clientY, t: performance.now() }; Z.pan = { x: e.clientX, y: e.clientY, zx: Z.x, zy: Z.y }; }
+    if (Z.ptrs.size === 1) {
+      Z.tap = { x: e.clientX, y: e.clientY, t: performance.now() }; Z.pan = { x: e.clientX, y: e.clientY, zx: Z.x, zy: Z.y };
+      if (vTurn && Z.showing === "bottle" && Z.s <= 1.05) vTurn.start(e.clientX, e.clientY);
+    }
     if (Z.ptrs.size === 2) {
+      if (vTurn) { vTurn.cancel(); vTurn.reset(true); }   // zooming shows the sharp photo, front on
       const [p, q] = [...Z.ptrs.values()];
       Z.pinch = { d: Math.hypot(p.x - q.x, p.y - q.y) || 1, s: Z.s }; Z.tap = null; Z.pan = null;
     }
@@ -1277,6 +1335,7 @@
     if (!Z.ptrs.has(e.pointerId)) return;
     Z.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (Z.tap && Math.hypot(e.clientX - Z.tap.x, e.clientY - Z.tap.y) > 10) Z.tap = null;
+    if (vTurn && Z.ptrs.size === 1 && Z.s <= 1.05 && vTurn.move(e.clientX, e.clientY)) { Z.tap = null; return; }
     if (Z.pinch && Z.ptrs.size >= 2) {
       const [p, q] = [...Z.ptrs.values()];
       zoomAt((p.x + q.x) / 2, (p.y + q.y) / 2, Z.pinch.s * Math.hypot(p.x - q.x, p.y - q.y) / Z.pinch.d, false);
@@ -1291,13 +1350,14 @@
     if (Z.ptrs.size === 1) { const [p] = [...Z.ptrs.values()]; Z.pan = { x: p.x, y: p.y, zx: Z.x, zy: Z.y }; }
     if (Z.ptrs.size === 0) {
       Z.pan = null;
+      if (vTurn) vTurn.end();
       if (Z.s < 1.05) resetZ();
       const tp = Z.tap; Z.tap = null;
       if (!tp || e.type === "pointercancel" || performance.now() - tp.t > 350) return;
       const t = performance.now();
       if (t - Z.lastTap < 300) {      // double tap: zoom in on that spot, or back out
         clearTimeout(Z.tapTimer); Z.lastTap = 0;
-        if (Z.s > 1.05) { Z.s = 1; Z.x = 0; Z.y = 0; applyZ(true); } else zoomAt(e.clientX, e.clientY, 3, true);
+        if (Z.s > 1.05) { Z.s = 1; Z.x = 0; Z.y = 0; applyZ(true); } else { vTurn?.reset(true); zoomAt(e.clientX, e.clientY, 3, true); }
         return;
       }
       Z.lastTap = t;
