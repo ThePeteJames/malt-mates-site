@@ -535,12 +535,15 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
   mask: var(--img) center / 100% 100% no-repeat;
 }
 .book3d.bottle .spine-face::after {
-  background: linear-gradient(90deg, rgba(0,0,0,.22), rgba(255,255,255,.16) 24%, rgba(255,255,255,0) 46%, rgba(255,255,255,.06) 78%, rgba(0,0,0,.18) 100%);
+  background: linear-gradient(90deg, rgba(0,0,0,.14), rgba(255,255,255,.12) 22%, rgba(255,255,255,0) 44%, rgba(255,255,255,.04) 78%, rgba(0,0,0,.12) 100%);
 }
+/* the bottle standing on the ledge: a tight dark contact line under a wider soft shadow */
 .bottle-shadow {
-  position: absolute; left: 4%; right: 4%; bottom: -6px; height: 14px;
+  position: absolute; left: -10%; right: -10%; bottom: -11px; height: 16px;
   border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(40, 24, 10, .42), rgba(40, 24, 10, 0));
+  background:
+    radial-gradient(50% 30% at 50% 50%, rgba(28, 16, 6, .55), rgba(28, 16, 6, 0)),
+    radial-gradient(closest-side, rgba(40, 24, 10, .28), rgba(40, 24, 10, 0));
   pointer-events: none;
 }
 .shelf.lite3d .bottle-shadow { display: none; }
@@ -593,3 +596,4 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 }
 .mm-sheet-actions .primary { background: var(--teal-deep); border-color: var(--teal-deep); color: #fff; }
 @media (prefers-reduced-motion: reduce) { .mm-sheet, .mm-detail-scrim { transition: none; } }
+.mm-sheet .mm-cut { color: var(--teal-deep); }

@@ -1190,6 +1190,7 @@
     $("#detail-img").src = bottleUrls[i] || "";
     $("#detail-title").textContent = bottleTitle(b, i);
     $("#detail-sub").textContent = bottleSub(b);
+    showCutNote(b);
     detail.hidden = false;
     requestAnimationFrame(() => requestAnimationFrame(() => detail.classList.add("open")));
     haptic("light");
@@ -1236,6 +1237,7 @@
     themeMeta?.setAttribute("content", "#f4f0e8");
     reloadShelf(scanned ? {} : { focus: Math.max(0, current) }).then(() => {
       if (scanned) haptic("medium");
+      startCutouts();
     });
   }
   function doneScanning() {
@@ -1249,7 +1251,64 @@
   // A reload while the scanner was open lands back on the shelf.
   if (location.hash === "#scan") history.replaceState({}, "", location.pathname + location.search);
 
-  reloadShelf();
+  /* ---- cut-outs: each bottle is cut cleanly out of its photo, one at a time ---- */
+  function showCutNote(b) {
+    const el = $("#detail-cut");
+    if (!el) return;
+    if ((b.cutV || 0) >= 2 || !window.MMCutout) { el.hidden = true; return; }
+    el.hidden = false;
+    el.textContent = b.cutErr && (b.cutTries || 0) >= 3
+      ? `I couldn't cut this bottle out of its photo: ${b.cutErr}`
+      : b.cutErr
+        ? `Cutting this bottle out didn't work yet (${b.cutErr}). I'll try again next time you open Maltmates.`
+        : "Tidying this bottle's picture. It will look sharper in a moment.";
+  }
+  let fingerDown = false;
+  shelf.addEventListener("pointerdown", () => { fingerDown = true; }, true);
+  addEventListener("pointerup", () => { fingerDown = false; }, true);
+  addEventListener("pointercancel", () => { fingerDown = false; }, true);
+  const fresh = new Map(); // id -> updated record, waiting for the shelf to be still
+  let applyTimer = 0;
+  function applyFresh() {
+    applyTimer = 0;
+    if (!fresh.size) return;
+    if (fingerDown || isShelfMovingNow() || window.MMScanner?.isOpen) { applyTimer = setTimeout(applyFresh, 300); return; }
+    const focus = nearestSlotAt(shelfX);
+    let changed = false;
+    for (const [id, rec] of fresh) {
+      const i = books.findIndex((b) => b.id === id);
+      if (i < 0) continue;
+      books[i] = rec;
+      if (!rec.cut || !(rec.cutV >= 2)) { if (openIdx === i) showCutNote(rec); continue; }
+      const btn = slotBtns[i];
+      if (!btn) continue;
+      if (bottleUrls[i]) URL.revokeObjectURL(bottleUrls[i]);
+      const url = URL.createObjectURL(rec.cut);
+      bottleUrls[i] = url;
+      const ar = Math.max(0.15, Math.min(0.8, rec.ar || 0.33));
+      btn.style.setProperty("--img", `url('${url}')`);
+      btn.dataset.ar = ar.toFixed(4);
+      const img = btn.querySelector("img");
+      if (img) img.src = url;
+      if (openIdx === i) { $("#detail-img").src = url; showCutNote(rec); }
+      changed = true;
+    }
+    fresh.clear();
+    if (changed) {
+      sizeSpines();
+      measureSlots();
+      centerOn(focus, true);
+    }
+  }
+  function startCutouts() {
+    if (!window.MMCutout) return;
+    MMCutout.run((rec) => {
+      fresh.set(rec.id, Object.assign({}, rec));
+      if (!applyTimer) applyTimer = setTimeout(applyFresh, 60);
+    });
+  }
+
+  reloadShelf().then(startCutouts);
 
   /* ---- install as an app ---- */
   if ("serviceWorker" in navigator && window.top === window.self && location.protocol === "https:") {

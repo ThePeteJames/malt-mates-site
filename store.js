@@ -35,6 +35,14 @@
       return tx("readonly", (s) => s.getAll()).then((list) => (list || []).sort((a, b) => a.createdAt - b.createdAt));
     },
     remove(id) { return tx("readwrite", (s) => s.delete(id)); },
+    // Change some fields of a saved bottle, if it is still on the shelf.
+    update(id, patch) {
+      return tx("readwrite", (s) => {
+        const g = s.get(id);
+        g.onsuccess = () => { if (g.result) s.put(Object.assign(g.result, patch)); };
+        return null;
+      });
+    },
     // Wait for scans that are still being saved (Done can be pressed right after a capture).
     idle() { return Promise.allSettled([...pending]); }
   };

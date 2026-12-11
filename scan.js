@@ -712,10 +712,19 @@ function saveBottle(G, tmp, k, photo){
     o.drawImage(tmp, 0, 0, tmp.width, tmp.height, 0, 0, tmp.width/k, tmp.height/k);
     const rec = { id: 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2,6),
                   createdAt: Date.now(), ar: outW/outH, source: mode, shape: Object.keys(SHAPES).find(n=>SHAPES[n]===G.shape) || '' };
-    c.toBlob(cut => photo.toBlob(ph => {
-      rec.cut = cut; rec.photo = ph;
+    // The wider, sharper picture around the bottle, kept so the cut-out can be redone later.
+    const tw = tmp.width/k, th = tmp.height/k;
+    const half = Math.max(G.W*1.6, G.H*0.3), bx = G.cx+G.tx, by = G.base+G.ty;
+    const sl = Math.max(0, bx-half), sr = Math.min(tw, bx+half);
+    const st = Math.max(0, by-G.H*1.12), sb = Math.min(th, by+G.H*0.1);
+    const sh = Math.min(1280, Math.round((sb-st)*k)), ss = sh/(sb-st), sw = Math.round((sr-sl)*ss);
+    const sc2 = document.createElement('canvas'); sc2.width = sw; sc2.height = sh;
+    sc2.getContext('2d').drawImage(tmp, sl*k, st*k, (sr-sl)*k, (sb-st)*k, 0, 0, sw, sh);
+    rec.kp = { x: (bx-sl)/(sr-sl), y: (by-G.H*0.42-st)/(sb-st) };
+    c.toBlob(cut => photo.toBlob(ph => sc2.toBlob(src => {
+      rec.cut = cut; rec.photo = ph; rec.src = src;
       window.MMStore?.add(rec).catch(()=>toast("I couldn't save that bottle on this phone."));
-    }, 'image/jpeg', 0.88), 'image/png');
+    }, 'image/jpeg', 0.9), 'image/jpeg', 0.88), 'image/png');
   } catch(e){ toast("I couldn't save that bottle on this phone."); }
 }
 
