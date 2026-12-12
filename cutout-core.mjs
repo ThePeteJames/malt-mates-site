@@ -254,11 +254,12 @@ function meanFilter(a, k) {
 }
 export function lathe({ rgba, w, h }, opt = {}) {
   const A = (x, y) => rgba[(y * w + x) * 4 + 3];
+  const EA = opt.edgeA || 128;
   // 1. each row's edges (alpha half-way)
   const L = new Float32Array(h).fill(-1), R = new Float32Array(h).fill(-1);
   for (let y = 0; y < h; y++) {
     let l = -1, r = -1;
-    for (let x = 0; x < w; x++) if (A(x, y) >= 128) { if (l < 0) l = x; r = x; }
+    for (let x = 0; x < w; x++) if (A(x, y) >= EA) { if (l < 0) l = x; r = x; }
     if (l >= 0) { L[y] = l; R[y] = r + 1; }
   }
   let top = 0, bot = h - 1;
@@ -273,6 +274,36 @@ export function lathe({ rgba, w, h }, opt = {}) {
   for (let y = top; y <= bot; y++) if (L[y] >= 0 && R[y] - L[y] > wMax * 0.7) { const c = (L[y] + R[y]) / 2; n++; sy += y; sc += c; syy += y * y; syc += y * c; }
   let cb = 0, ca = w / 2;
   if (n > 5) { const den = n * syy - sy * sy; cb = den ? (n * syc - sy * sc) / den : 0; ca = (sc - cb * sy) / n; }
+  // 2b. the neck is cut out cleanly far more often than the body: a shadow or a dark room beside the bottle
+  //     can stick to one side of the body all the way down, which pulls the middle line that way. If the
+  //     neck's middle sits off the body's line, and the extra strip on that side looks like what's around
+  //     the bottle rather than the bottle, the line goes through the neck instead.
+  let axisShift = 0;
+  {
+    const nc = [];
+    for (let y = top; y < top + H * 0.45; y++) if (L[y] >= 0) { const wd = R[y] - L[y]; if (wd < wMax * 0.5 && wd > wMax * 0.08) nc.push((L[y] + R[y]) / 2 - (ca + cb * y)); }
+    if (nc.length > H * 0.05) {
+      nc.sort((a, b) => a - b);
+      const dn = nc[nc.length >> 1];
+      if (Math.abs(dn) > wMax * 0.012 && Math.abs(dn) < wMax * 0.07) {
+        // the strip on the far side from the neck shift: rows of the body, between the two candidate edges
+        const side = dn > 0 ? -1 : 1, px = (x, y) => { const p = (y * w + x) * 4; return [rgba[p], rgba[p + 1], rgba[p + 2]]; };
+        let band = [0, 0, 0], inn = [0, 0, 0], out = [0, 0, 0], nb = 0;
+        for (let y = top + Math.round(H * 0.45); y < bot - H * 0.05; y += 3) {
+          if (L[y] < 0) continue;
+          const e = side < 0 ? L[y] : R[y] - 1, d = Math.round(Math.abs(dn) * 2);
+          const xb = e - side * Math.round(d / 2), xi = e - side * (d + 3), xo = e + side * 4;
+          if (xi < 0 || xi >= w || xo < 0 || xo >= w) continue;
+          const b0 = px(xb, y), i0 = px(xi, y), o0 = px(xo, y);
+          for (let c = 0; c < 3; c++) { band[c] += b0[c]; inn[c] += i0[c]; out[c] += o0[c]; } nb++;
+        }
+        if (nb > 10) {
+          const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) / nb;
+          if (dist(band, out) < dist(band, inn)) { axisShift = dn; ca += dn; }
+        }
+      }
+    }
+  }
   const C = (y) => ca + cb * y;
   // 3. half-width each side; where the two sides disagree, keep the one closer to the bottle's own
   //    shape nearby (a halo or blob widens one side, a notch narrows one side)
@@ -288,8 +319,8 @@ export function lathe({ rgba, w, h }, opt = {}) {
     rawDev = Math.max(rawDev, Math.abs(a - b) / wMax); rawN++;
   }
   // 4. a smooth profile: median then a mean, long enough to iron out the model's stair-steps
-  let prof = medianFilter(pick, Math.max(3, Math.round(H * (opt.med || 0.025))) | 1);
-  prof = meanFilter(prof, Math.max(3, Math.round(H * (opt.mean || 0.015))) | 1);
+  let prof = medianFilter(pick, Math.max(3, Math.round(H * (opt.med || 0.04))) | 1);
+  prof = meanFilter(prof, Math.max(3, Math.round(H * (opt.mean || 0.025))) | 1);
   const P_ = (y) => prof[Math.max(top, Math.min(bot, Math.round(y)))];
   // 5. a short run of rows on top in colours the bottle has nowhere else (a smear from the background)
   //    is trimmed; a cap in its own colour (wax, foil) runs on, so it stays
@@ -390,6 +421,11 @@ export function lathe({ rgba, w, h }, opt = {}) {
   let pm = 0; for (let y = tt; y <= bb; y++) if (prof[y] > pm) pm = prof[y];
   const pad = 2, ow = Math.ceil(pm) * 2 + 2 + pad * 2, oh = H2 + pad * 2, ocx = ow / 2;
   const o = new Uint8ClampedArray(ow * oh * 4);
+  // each column's top and bottom on the bottle: the curve is eased off before it reaches past them, so
+  // a shoulder or the base never pulls in a seam or a smear from off the bottle
+  const cTop = new Int32Array(w).fill(h), cBot = new Int32Array(w).fill(-1);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (A(x, y) >= 128) { if (y < cTop[x]) cTop[x] = y; cBot[x] = y; }
+  const ease = (s, room) => room <= 0 ? 0 : room * (1 - Math.exp(-s / room));
   for (let y = tt; y <= bb; y++) {
     const p = prof[y]; if (!(p > 0)) continue;
     const c = C(y), k = K(y), ey = y === tt || y === bb ? 0.75 : 1;
@@ -399,8 +435,9 @@ export function lathe({ rgba, w, h }, opt = {}) {
       if (a <= 0) continue;
       const u = Math.max(-1, Math.min(1, d / p));
       let sx = Math.max(0, Math.min(w - 1, Math.round(c + d - 0.5)));
-      let sy = Math.max(0, Math.min(h - 1, y + (k * Math.sqrt(1 - u * u) + T * u) * p));
-      if (A(sx, Math.round(sy)) < 24) sy = y; // the curve would reach off the bottle: take the row as is
+      const s0 = (k * Math.sqrt(1 - u * u) + T * u) * p;
+      const sh = s0 < 0 ? -ease(-s0, y - cTop[sx] - 2) : ease(s0, cBot[sx] - y - 2);
+      const sy = Math.max(0, Math.min(h - 1, y + sh));
       const y0 = Math.floor(sy), y1 = Math.min(h - 1, y0 + 1), fy = sy - y0;
       const i0 = (y0 * w + sx) * 4, i1 = (y1 * w + sx) * 4, di = ((y - tt + pad) * ow + ox) * 4;
       for (let ch = 0; ch < 3; ch++) o[di + ch] = rgba[i0 + ch] * (1 - fy) + rgba[i1 + ch] * fy;
@@ -411,5 +448,5 @@ export function lathe({ rgba, w, h }, opt = {}) {
   const P = [];
   for (let i = 0; i < 128; i++) { const y = Math.round(tt + (i + 0.5) / 128 * (H2 - 1)); P.push(+((prof[y] > 0 ? prof[y] : 0) / ow).toFixed(4)); }
   return { rgba: o, w: ow, h: oh, prof: { hw: P, axis: 0.5, tilt: +(Math.atan(cb) * 180 / Math.PI).toFixed(2), k: [+K(tt).toFixed(3), +K((tt + bb) / 2).toFixed(3), +K(bb).toFixed(3)], shear: +T.toFixed(3) },
-           raw: { asym: +rawDev.toFixed(3), trimmed: +(trimmed / H).toFixed(3), flat: +((bot - bb) / H).toFixed(3), wMax, H }, lv: LV };
+           raw: { asym: +rawDev.toFixed(3), axisShift: +(axisShift / wMax).toFixed(3), trimmed: +(trimmed / H).toFixed(3), flat: +((bot - bb) / H).toFixed(3), wMax, H }, lv: LV };
 }

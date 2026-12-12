@@ -65,6 +65,19 @@ function outlineRows(r) {
   return out;
 }
 
+// True when the top of the outline is shoulders, not a neck: most of its top rows are wide.
+export function noNeck(m, kp) {
+  const r = region(m, kp);
+  if (!r.area) return false;
+  const n = Math.max(3, Math.round((r.bot - r.top) * 0.08));
+  let wide = 0, rows = 0;
+  for (let y = r.top; y < r.top + n; y++) {
+    let l = -1, rr = -1;
+    for (let x = 0; x < r.mw; x++) if (r.body[y * r.mw + x]) { if (l < 0) l = x; rr = x; }
+    if (l < 0) continue; rows++; if (rr - l + 1 >= r.maxRow * 0.45) wide++;
+  }
+  return rows > 0 && wide / rows > 0.5;
+}
 export function climbNeck(seg, img, m, kp) {
   const r = region(m, kp);
   if (!r.area) return;
@@ -113,7 +126,9 @@ export async function cutout({ rgba, w, h, kp, alpha, maxH, crown: useCrown = tr
     try { crowned = await crown({ rgba, w, h, mask: m.mask, mw: m.mw, mh: m.mh, kp }); }
     catch (e) { m.mask.set(keep); crowned = { done: false, why: 'load', err: String(e && e.message || e) }; }
   }
-  if (!crowned || (!crowned.done && crowned.why !== 'nothing on top')) { try { climbNeck(seg, img, m, kp); } catch {} }
+  // if what's found still starts at the shoulders (no narrow neck on top), climb up for the neck and cap
+  // even when the second model said there was nothing on top: it misses short necks and clear glass
+  if (!crowned || (!crowned.done && crowned.why !== 'nothing on top') || noNeck(m, kp)) { try { climbNeck(seg, img, m, kp); } catch {} }
   const out = finish({ rgba, w, h, mask: m.mask, mw: m.mw, mh: m.mh, kp, alpha, maxH: maxH || 900 });
   // a bottle is round: redraw the outline as one smooth shape, the same both sides, upright and level
   try { const L = lathe(out); if (L) Object.assign(out, { rgba: L.rgba, w: L.w, h: L.h, prof: L.prof, raw: L.raw, lv: L.lv }); }

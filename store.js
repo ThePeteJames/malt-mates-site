@@ -34,6 +34,9 @@
     all() {
       return tx("readonly", (s) => s.getAll()).then((list) => (list || []).sort((a, b) => a.createdAt - b.createdAt));
     },
+    // One bottle, read fresh. On iPhones a picture read earlier can stop working once its record is saved
+    // again (the cut-out does that), so pictures are read again just before they're shown.
+    get(id) { return tx("readonly", (s) => s.get(id)); },
     remove(id) { return tx("readwrite", (s) => s.delete(id)); },
     // Change some fields of a saved bottle, if it is still on the shelf.
     update(id, patch) {

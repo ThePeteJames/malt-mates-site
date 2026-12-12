@@ -27,14 +27,15 @@ let hintShown = false, introUntil = 0;
 function hint(t){ t = SHORT[t] || t; if (t !== hintText){ hintText = t; hintEl.textContent = t; } }
 const stepEl = $('#scStep');
 function stepTick(){
-  const k = !S ? '' : S.phase === 'back' ? 'back' : (S.phase === 'label' || S.phase === 'check') ? 'label' : '';
+  const k = !S ? '' : S.phase === 'back' ? 'back' : (S.phase === 'label' || S.phase === 'sweep') ? 'label' : S.phase === 'rear' ? 'rear' : S.phase === 'check' ? (S.rear ? 'rear' : 'label') : '';
+  sweepUi();
   if (stepEl && stepEl.dataset.on !== k){ stepEl.dataset.on = k; stepEl.hidden = !k; }
 }
 function hintTick(t){
   let show = false;
   if (S && hintText && !['check','done','next'].includes(S.phase)){
     if (!S.stuckAt || S.hold > 0.05) S.stuckAt = t;   // any progress starts the wait again
-    show = t - S.stuckAt > 3 || (S.phase === 'label' && !S.ok && t - (S.stepIn||0) > LABEL_IN) || (!!S.retake && t - S.t0 < 2.5) || (t < introUntil && S.phase === 'back') || false;
+    show = t - S.stuckAt > 1 || ((S.phase === 'sweep' || S.phase === 'rear') && t - (S.stepIn||0) > LABEL_IN) || (S.phase === 'label' && !S.ok && t - (S.stepIn||0) > LABEL_IN) || (!!S.retake && t - S.t0 < 2.5) || (t < introUntil && S.phase === 'back') || false;
   }
   if (show !== hintShown){ hintShown = show; hintEl.classList.toggle('on', show); }
 }
@@ -572,12 +573,12 @@ function stepAim(t, dt, kind){
   const R = RET();
   const [placed, words] = placeCheck(kind);
   S.ok = placed;
-  S.steadyOk = mode==='demo' || (kind === 'label' ? vis.moving < 0.95 && vis.diff < 22 : vis.moving < 0.9 && vis.diff < 10);
+  S.steadyOk = mode==='demo' || (kind === 'label' ? vis.moving < 0.95 && vis.diff < 22 : vis.moving < 0.9 && vis.diff < 14);
   if (placed && t - S.lastSharp > 0.08){
     S.lastSharp = t; S.sc = sharpNative(R.x, R.y);
     S.sMax = Math.max(S.sMax*Math.pow(0.97, t - (S.sMaxT||t)), S.sc); S.sMaxT = t;
   }
-  S.sharpOk = S.sc > 0 && S.sc >= S.sMax*(kind === 'label' ? 0.75 : 0.85);
+  S.sharpOk = S.sc > 0 && S.sc >= S.sMax*(kind === 'label' ? 0.75 : 0.78);
   const good = placed && S.steadyOk && S.sharpOk;
   if (good){
     S.hold += dt;
@@ -593,30 +594,155 @@ function stepAim(t, dt, kind){
 // Step 2. Close up, a phone shakes and refocuses all the time, so this step doesn't wait for a still, sharp
 // moment: once the bottle is close it keeps the sharpest picture from a short window and moves on. It never
 // waits more than a few seconds: with no label picture the bottle is still saved.
-const LABEL_IN = 1.8, LABEL_HOLD = 0.9, LABEL_MAX = 10;
+const LABEL_IN = 1.8, LABEL_HOLD = 1.3, LABEL_MAX = 15, LABEL_FILL = 0.6;
+// Step 2: the label fills the frame, then a steady moment of a second or so, keeping the sharpest picture
+// taken while the phone was still. The frame fills green only while the phone is still, so it's plain what
+// passing needs. It never waits more than LABEL_MAX seconds: the sharpest picture so far is kept.
 function stepLabel(t, dt){
   const R = RET(), since = t - (S.stepIn || S.t0);
   if (since < LABEL_IN){ S.ok = false; S.hold = 0; return false; }   // "Now the label" is showing
-  const [placed] = placeCheck('label');
+  const b = det.box;
+  const placed = det.off || (b ? (b.x1 - b.x0) >= vw*LABEL_FILL : since > LABEL_IN + 1.2);
+  const steady = mode === 'demo' || (vis.moving < 0.9 && vis.diff < 18);
   S.ok = placed;
-  if (placed){
-    S.hold += dt;
-    if (t - S.lastSharp > 0.08){
-      S.lastSharp = t; S.sc = mode === 'demo' ? 1 : sharpNative(R.x, R.y);
-      if ((!S.cand || S.sc > S.candSc) && t - S.lastGrab > 0.15){ S.cand = grabShot('label'); S.candSc = S.sc; S.lastGrab = t; }
-    }
-  } else S.hold = Math.max(0, S.hold - dt*0.5);
-  hint(placed ? 'Hold still' : 'Move closer');
-  if (S.hold >= LABEL_HOLD && S.cand) return true;
-  if (since > LABEL_MAX){ S.cand = S.cand || null; return true; }   // never stuck here
+  if (placed && t - S.lastSharp > 0.08){
+    S.lastSharp = t; S.sc = mode === 'demo' ? 1 : sharpNative(R.x, R.y);
+    S.sMax = Math.max(S.sMax || 0, S.sc);
+    if (steady && (!S.cand || S.sc > S.candSc) && t - S.lastGrab > 0.12){ S.cand = grabShot('label'); S.candSc = S.sc; S.lastGrab = t; }
+  }
+  if (placed && steady) S.hold += dt; else S.hold = Math.max(0, S.hold - dt*(placed ? 0.6 : 1.2));
+  hint(!placed ? 'Move closer' : steady ? 'Hold still' : 'Slower');
+  if (S.hold >= LABEL_HOLD && S.cand && S.candSc >= (S.sMax || 0)*0.8) return true;
+  if (since > LABEL_MAX){ if (!S.cand && placed) S.cand = grabShot('label'); return true; }   // never stuck here
   return false;
 }
+/* ---------- deep scan step 2: the label sweep ----------
+   Close to the label, the person moves slowly round the bottle from left to right (or turns the bottle). The middle
+   of each frame faces the phone, so laying those middles side by side unrolls the label into one flat picture
+   (sweep.mjs). The label so far shows above a bar that fills as it goes by, so the person can see when all of it is
+   in; from a quarter of the way round they can say "That's the label", and it finishes by itself at about 250 degrees. */
+const SWEEP_MIN = 0.5, SWEEP_FULL = 1.4, SWEEP_MAX = 30, SWEEP_PX = 640, SWEEP_DT = 1/15;
+const sweepEl = $('#scSweep'), sweepBar = $('#scBar'), sweepDone = $('#scSweepDone'), skipBtn = $('#scSkip'), sweepPrev = $('#scPrev');
+sweepDone?.addEventListener('click', () => { if (S && S.phase === 'sweep') S.sweepEnd = true; });
+skipBtn?.addEventListener('click', () => { if (S && (S.phase === 'rear' || S.phase === 'sweep')) S.skip = true; });
+function sweepUi(){
+  const sw = !!S && S.phase === 'sweep' && now() - (S.stepIn||0) > LABEL_IN, rr = !!S && S.phase === 'rear' && now() - (S.stepIn||0) > LABEL_IN + 4;
+  if (!sweepEl) return;
+  sweepEl.hidden = !(sw || rr);
+  const p = sw ? clamp((S.swProg || 0)/SWEEP_FULL, 0, 1) : 0;
+  sweepBar.style.width = (p*100).toFixed(1) + '%';
+  sweepEl.querySelector('.sc-bar').hidden = !sw;
+  if (sweepPrev) sweepPrev.hidden = !sw || !S.swShown;
+  sweepDone.hidden = !(sw && (S.swProg || 0) >= SWEEP_MIN);
+  skipBtn.hidden = !rr;
+}
+// the label so far, small, above the bar
+function showSweepPreview(img){
+  const room = Math.min(340, vw*0.86), ph = Math.max(24, Math.min(64, Math.round(room*img.height/img.width))), pw = Math.max(1, Math.round(img.width*ph/img.height)), tmp = document.createElement('canvas');
+  tmp.width = img.width; tmp.height = img.height; tmp.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+  sweepPrev.width = pw*2; sweepPrev.height = ph*2; sweepPrev.style.width = pw + 'px'; sweepPrev.style.height = ph + 'px';
+  sweepPrev.getContext('2d').drawImage(tmp, 0, 0, pw*2, ph*2); S.swShown = true;
+}
+function startSweep(t){
+  S.swShown = false; S.swPrevAt = 0;
+  startStep('sweep'); S.stepIn = t; S.sw = null; S.swProg = 0; S.swLast = 0; S.swBad = 0; S.sweepEnd = false; S.skip = false; S.swFast = false;
+}
+// the part of the view that is swept: the full width, the label frame's height
+function sweepRect(){ const L = labelRect(); return { x: 0, y: L.y, w: vw, h: L.h }; }
+function stepSweep(t, dt){
+  const since = t - (S.stepIn || S.t0);
+  if (since < LABEL_IN){ S.ok = false; S.hold = 0; return false; }   // "Now the label" is showing
+  if (mode === 'demo' || !window.MMSweep){   // the demo bottle doesn't turn, and an old phone may lack the module
+    S.swProg += dt*0.45; S.ok = true; hint('Move slowly round it');
+    if (S.swProg >= SWEEP_FULL || S.sweepEnd){ S.label = grabShot('label'); return true; }
+    return false;
+  }
+  const r = sweepRect();
+  if (!S.sw){
+    const k = Math.min(nativeScale(), SWEEP_PX/r.w), b = det.box;
+    // the bottle's radius in the swept picture: from its outline when the whole width is in view, otherwise
+    // about the label frame's half width (the step asks for the label to fill the frame)
+    const bw = b && b.x0 > vw*0.01 && b.x1 < vw*0.99 && (b.x1 - b.x0) > vw*0.3 ? b.x1 - b.x0 : labelRect().w;
+    S.swK = k; S.swR = bw/2*k;
+    const c = grabView(r, SWEEP_PX);
+    S.sw = new MMSweep.Sweep(c.width, c.height, { radius: S.swR });
+    S.sw.add(c.getContext('2d').getImageData(0, 0, c.width, c.height));
+    S.swLast = t; hint('Move slowly round it'); return false;
+  }
+  if (t - S.swLast >= SWEEP_DT){
+    const gap = Math.max(1/60, t - S.swLast); S.swLast = t;
+    const t0 = performance.now(), c = grabView(r, SWEEP_PX), res = S.sw.add(c.getContext('2d').getImageData(0, 0, c.width, c.height));
+    S.swMs = lerp(S.swMs || 0, performance.now() - t0, 0.2);
+    if (S.swMs > 45) S.swLast += SWEEP_DT*0.5;   // a slow phone: look a little less often, so the camera stays smooth
+    if (!res.ok) S.swBad++; else S.swBad = Math.max(0, S.swBad - 1);
+    // faster than about half the view's width a second smears the small print, so ask to slow down
+    S.swFast = !res.ok || Math.abs(res.dx)/gap > S.sw.w*0.5;
+    S.swProg = S.sw.width/(Math.PI*S.swR);
+    if (sweepPrev && t - (S.swPrevAt || 0) > 0.4 && S.swProg > 0.05){ S.swPrevAt = t; showSweepPreview(S.sw.image()); }
+  }
+  S.ok = !S.swFast; S.hold = S.swProg;
+  if (S.swFast) S.dotWarn = t;
+  hint(S.swFast ? 'Slower' : S.swProg < 0.08 ? 'Move slowly round it' : 'Keep going round');
+  if (S.swProg >= SWEEP_FULL || S.sweepEnd || since > SWEEP_MAX || S.skip){
+    if (S.swProg >= 0.15){
+      const img = S.sw.image(), c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      c.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+      S.label = { c, r, kp: { x: 0.5, y: 0.5 }, strip: true };
+    } else S.label = grabShot('label');   // hardly moved: keep a plain close-up
+    S.sw = null;
+    return true;
+  }
+  return false;
+}
+
+/* ---------- deep scan step 3: the back ----------
+   Turn the bottle round (or walk round it) and step back, as for the front: the picture is taken by itself.
+   The bottle page shows it when you turn the bottle half way round. It can be skipped. */
+function startRear(t){ startStep('rear'); S.stepIn = t; S.skip = false; }
+function stepRear(t, dt){
+  const since = t - (S.stepIn || S.t0);
+  if (since < LABEL_IN){ S.ok = false; S.hold = 0; return false; }
+  if (S.skip) return true;
+  if (stepAim(t, dt, 'whole')){
+    S.rear = S.cand; S.rear.angle = Math.PI; clink(false); buzz(10); S.burst = t;
+    return true;
+  }
+  if (!det.box) hint('Turn the bottle round');
+  return false;
+}
+function drawLabelSweep(t){
+  if (t - (S.stepIn || 0) < LABEL_IN) return drawStepChange(t, (t - (S.stepIn || 0))/LABEL_IN);
+  const r = sweepRect(), L = labelRect();
+  dimOutside(() => rrect(cx2, { x: 0, y: r.y, w: vw, h: r.h, r: 0 }, true));
+  cx2.save();
+  // the middle strip that is being laid down, and an arrow showing which way to go
+  const R = RET(), col = S.swFast ? '#e8a33d' : '#78dc8c';
+  cx2.strokeStyle = col; cx2.lineWidth = 3; cx2.setLineDash([10, 8]);
+  cx2.beginPath(); cx2.moveTo(R.x, L.y + 8); cx2.lineTo(R.x, L.y + L.h - 8); cx2.stroke(); cx2.setLineDash([]);
+  const a = reduced ? 0 : (t*1.2) % 1, ay = L.y + L.h + 34, ax = R.x - 60 + a*120;
+  cx2.globalAlpha = 0.9; cx2.fillStyle = 'rgba(246,231,200,.95)'; cx2.beginPath();
+  cx2.moveTo(ax + 16, ay); cx2.lineTo(ax - 8, ay - 13); cx2.lineTo(ax - 8, ay + 13); cx2.closePath(); cx2.fill();
+  cx2.restore();
+}
+function drawRear(t){
+  if (t - (S.stepIn || 0) < LABEL_IN){
+    const R = RET(), k = (t - (S.stepIn || 0))/LABEL_IN;
+    cx2.save(); cx2.globalAlpha = clamp(k*4, 0, 1)*clamp((1 - k)*5, 0, 1); cx2.textAlign = 'center'; cx2.textBaseline = 'middle';
+    cx2.fillStyle = 'rgba(18,12,7,.7)'; const bw = 270, bh = 86; rrect(cx2, { x: R.x - bw/2, y: R.y - bh/2, w: bw, h: bh, r: 20 }); cx2.fill();
+    cx2.fillStyle = '#f6e7c8'; cx2.font = '700 28px -apple-system, system-ui, sans-serif'; cx2.fillText('Now the back', R.x, R.y - 13);
+    cx2.fillStyle = '#c9b48e'; cx2.font = '600 17px -apple-system, system-ui, sans-serif'; cx2.fillText('Turn the bottle round', R.x, R.y + 20);
+    cx2.restore(); return;
+  }
+  return drawBottleGuide(t);
+}
+
 // A picture straight from the camera at its full resolution: for the label, a crop round it; for the
 // whole bottle, a strip the full height of the view.
 function grabShot(kind, bx){
   const R = RET(), b = bx || det.box || { x0: vw*0.3, x1: vw*0.7, y0: vh*0.15, y1: vh*0.85 };
   let r;
-  if (kind === 'label'){ const m = vw*0.03; r = bx ? { x: b.x0 - m, y: b.y0, w: b.x1 - b.x0 + 2*m, h: b.y1 - b.y0 } : { x: b.x0 - m, y: R.y - vh*0.34, w: b.x1 - b.x0 + 2*m, h: vh*0.68 }; }
+  if (kind === 'label' && bx){ const m = vw*0.03; r = { x: b.x0 - m, y: b.y0, w: b.x1 - b.x0 + 2*m, h: b.y1 - b.y0 }; }
+  else if (kind === 'label'){ const L = labelRect(), mx = L.w*0.12, my = L.h*0.18; r = { x: L.x - mx, y: L.y - my, w: L.w + 2*mx, h: L.h + 2*my }; }   // the frame, with a margin
   else { const half = Math.max((b.x1 - b.x0)*0.8, vw*0.2); r = { x: (b.x0+b.x1)/2 - half, y: 0, w: half*2, h: vh }; }
   r.x = clamp(r.x, 0, vw - 10); r.w = Math.min(r.w, vw - r.x); r.y = clamp(r.y, 0, vh - 10); r.h = Math.min(r.h, vh - r.y);
   const c = grabView(r, kind === 'whole' ? 2800 : 3000);
@@ -1020,10 +1146,10 @@ function drawNet(t){
 
 function step(t, dt){
   if (mode==='demo') demoDrive(t, dt); else analyse(t);
-  if (S.phase === 'net' || S.phase === 'label' || S.phase === 'back' || S.phase === 'side' || S.phase === 'next') detectTick(t);
+  if (S.phase === 'net' || S.phase === 'label' || S.phase === 'back' || S.phase === 'rear' || S.phase === 'sweep' || S.phase === 'side' || S.phase === 'next') detectTick(t);
   S.rotPh += dt * (reduced ? 0 : 0.35);
 
-  if (S.phase === 'search'){ startStep('back'); S.whole = null; S.label = null; S.sides = []; S.tries = 0; }
+  if (S.phase === 'search'){ startStep('back'); S.whole = null; S.label = null; S.rear = null; S.sides = []; S.tries = 0; }
   if (S.phase === 'net'){
     if (stepNet(t, dt)){ verifyWhole(S.whole); S.phase = 'check'; S.t0 = t; clink(false); buzz(10); }
   }
@@ -1036,8 +1162,14 @@ function step(t, dt){
       clink(false); buzz(10); S.burst = t; verifyWhole(S.whole); S.retake = ''; S.sides = [];
       dotDone('cap'); dotDone('base');
       // step 2, the label close up (the cut-out check runs meanwhile); a redo of step 1 keeps the label
-      if (S.label){ S.phase = 'check'; S.t0 = t; } else { startStep('label'); S.stepIn = t; }
+      if (S.label){ S.phase = 'check'; S.t0 = t; } else startSweep(t);
     }
+  }
+  else if (S.phase === 'sweep'){
+    if (stepSweep(t, dt)){ dotDone('label'); clink(false); buzz(10); S.burst = t; startRear(t); }
+  }
+  else if (S.phase === 'rear'){
+    if (stepRear(t, dt)){ S.phase = 'check'; S.t0 = t; }
   }
   else if (S.phase === 'side'){
     if (retakeIfBad()) {}
@@ -1399,6 +1531,16 @@ function drawBottleGuide(t){
   outlinePath(cx2, O);
   cx2.setLineDash(on ? [] : [14, 9]);
   for (const [w, c] of [[8, 'rgba(0,0,0,.45)'], [3.5, on ? '#78dc8c' : `rgba(246,231,200,${0.75 + 0.25*pulse})`]]){ cx2.strokeStyle = c; cx2.lineWidth = w; cx2.stroke(); }
+  // where the bottle is seen now, as four amber corners, so it's plain which way to move to fit the outline
+  const b = det.box;
+  if (b && !on && S.phase === 'back'){
+    cx2.setLineDash([]); const k = Math.min(26, (b.x1 - b.x0)*0.25);
+    for (const [w, c] of [[7, 'rgba(0,0,0,.4)'], [3, '#f2b544']]){
+      cx2.strokeStyle = c; cx2.lineWidth = w; cx2.beginPath();
+      for (const [x, y, sx, sy] of [[b.x0, b.y0, 1, 1], [b.x1, b.y0, -1, 1], [b.x0, b.y1, 1, -1], [b.x1, b.y1, -1, -1]]){ cx2.moveTo(x, y + sy*k); cx2.lineTo(x, y); cx2.lineTo(x + sx*k, y); }
+      cx2.stroke();
+    }
+  }
   if (f > 0){   // fills up from the base while you hold still, like a pour
     cx2.setLineDash([]); cx2.save(); cx2.beginPath(); cx2.rect(0, O.top + O.h*(1 - f) - 4, vw, O.h*f + 12); cx2.clip();
     outlinePath(cx2, O); cx2.fillStyle = 'rgba(120,220,140,.22)'; cx2.fill(); cx2.strokeStyle = '#78dc8c'; cx2.lineWidth = 6; cx2.stroke(); cx2.restore();
@@ -1428,7 +1570,7 @@ function drawStepChange(t, k){
     cx2.globalAlpha = ta; cx2.textAlign = 'center'; cx2.textBaseline = 'middle';
     cx2.fillStyle = 'rgba(18,12,7,.7)'; const bw = 250, bh = 86; rrect(cx2, { x: R.x - bw/2, y: R.y - bh/2, w: bw, h: bh, r: 20 }); cx2.fill();
     cx2.fillStyle = '#f6e7c8'; cx2.font = '700 28px -apple-system, system-ui, sans-serif'; cx2.fillText('Now the label', R.x, R.y - 13);
-    cx2.fillStyle = '#c9b48e'; cx2.font = '600 17px -apple-system, system-ui, sans-serif'; cx2.fillText('Move closer to it', R.x, R.y + 20);
+    cx2.fillStyle = '#c9b48e'; cx2.font = '600 17px -apple-system, system-ui, sans-serif'; cx2.fillText(S.phase === 'sweep' ? 'Then move slowly round it' : 'Move closer to it', R.x, R.y + 20);
   }
   cx2.restore();
 }
@@ -1451,7 +1593,9 @@ function drawLabelFrame(t){
 }
 const RING = 34;
 function drawCrosshair(t){
+  if (S.phase === 'rear') return drawRear(t);
   if (S.phase === 'back') return drawBottleGuide(t);
+  if (S.phase === 'sweep') return drawLabelSweep(t);
   if (S.phase === 'label' || S.phase === 'check') return drawLabelFrame(t);
   const R = RET(), aiming = S.phase === 'back' || S.phase === 'label' || S.phase === 'side';
   const side = S.phase === 'side', found = !!det.box || mode === 'demo';
@@ -1490,7 +1634,8 @@ function capture(){
   img.style.opacity = 0; shelfEl.insertBefore(img, shelfEl.firstChild);
   shelf.push(url); sessionCount++;
   countEl.textContent = sessionCount + ' scanned · Done';
-  if (mode !== 'demo'){ const job = saveBottle(w, lab, S.verify, thumb, (S.sides || []).slice()); window.MMStore?.track?.(job); }
+  const sides = (S.sides || []).slice(); if (S.rear) sides.push(S.rear);
+  if (mode !== 'demo'){ const job = saveBottle(w, lab, S.verify, thumb, sides); window.MMStore?.track?.(job); }
   fly.style.transformOrigin = '0 0';
   requestAnimationFrame(()=>{
     const ir = img.getBoundingClientRect(), sc = 70/r.h;
@@ -1542,7 +1687,7 @@ function frame(){
     const vg = cx2.createRadialGradient(vw/2, vh*0.47, Math.min(vw,vh)*0.25, vw/2, vh*0.47, Math.max(vw,vh)*0.75);
     vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,.55)'); cx2.fillStyle = vg; cx2.fillRect(0,0,vw,vh);
     if (S.phase === 'net' || (S.phase === 'check' && S.net)) drawNet(t);
-    else if (S.phase === 'label' || S.phase === 'back' || S.phase === 'side' || S.phase === 'check') drawCues(t);
+    else if (S.phase === 'label' || S.phase === 'back' || S.phase === 'sweep' || S.phase === 'rear' || S.phase === 'side' || S.phase === 'check') drawCues(t);
     if (S.phase === 'done'){ const bt = t - S.burst; if (bt >= 0 && bt < 0.5){ const R = RET(), e = easeOut(bt/0.5); cx2.strokeStyle = `rgba(120,220,140,${1-e})`; cx2.lineWidth = 4; cx2.beginPath(); cx2.arc(R.x, R.y, 30 + e*80, 0, 7); cx2.stroke(); } }
     if (S.phase !== 'done' && S.phase !== 'next' && S.phase !== 'net' && !(S.phase === 'check' && S.net)) drawCrosshair(t);
     hintTick(t); stepTick();
@@ -1597,6 +1742,7 @@ async function saveBottle(whole, label, v, thumb, sides = []){
     rec.src = await toJpeg(whole.c, 0.92);
     rec.photo = await toJpeg(thumb, 0.85);
     if (label) rec.label = await toJpeg(label.c, 0.93);
+    if (label && label.strip) rec.labelStrip = true;   // the whole label unrolled flat, from the sweep
     // the pictures from each side: cut out later, on the shelf
     if (sides.length) rec.sides = await Promise.all(sides.map(async (sd) => ({ src: await toJpeg(sd.c, 0.92), kp: sd.kp, angle: +sd.angle.toFixed(3) })));
     if (v && v.res){ Object.assign(rec, { cut: v.res.cut, ar: v.res.ar, cutV: v.res.cutV, cutAngle: v.res.cutAngle, box: v.res.box }); }

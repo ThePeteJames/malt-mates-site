@@ -3,7 +3,7 @@
    window.MMCutout.run(onDone)  onDone(rec) is called after each bottle is re-cut. */
 (() => {
   "use strict";
-  const VERSION = 6, MAX_TRIES = 3, JOB_MS = 120000;
+  const VERSION = 7, MAX_TRIES = 3, JOB_MS = 120000;
   let worker = null, workerTried = false, seq = 0, running = false, again = false;
   const waiting = new Map();
 
@@ -102,7 +102,7 @@
       }
     }
   }
-  const frontNeeds = (r) => (r.cutV || 0) < VERSION && (r.cutTries || 0) < MAX_TRIES && (r.src || r.cut);
+  const frontNeeds = (r) => !r.drawn && (r.cutV || 0) < VERSION && (r.cutTries || 0) < MAX_TRIES && (r.src || r.cut);
   const sideNeeds = (sd) => sd && sd.src && (sd.cutV || 0) < VERSION && (sd.tries || 0) < MAX_TRIES;
 
   async function cutOne(rec) {

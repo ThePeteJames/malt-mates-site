@@ -1111,7 +1111,7 @@
     } catch { return ""; }
   };
   function bottleTitle(b, i) { return b.name || "Bottle " + (i + 1); }
-  function bottleSub(b) { return "Scanned " + fmtDate(b.createdAt); }
+  function bottleSub(b) { return [b.kind, (b.quick ? "Added " : "Scanned ") + fmtDate(b.createdAt)].filter(Boolean).join(" · "); }
 
   function tapAllowed(e) {
     const nowTs = performance.now();
@@ -1179,7 +1179,14 @@
     $("#shelf-empty").hidden = n > 0;
   }
 
-  function ghostTap() { openScanner(); }
+  function ghostTap() { openPick(); }
+
+  function showCredit(b) {
+    const el = $("#detail-credit");
+    if (b.stock && b.stock.credit && b.stock.kept !== false) { el.textContent = b.stock.credit; el.hidden = false; }
+    else if (b.drawn) { el.textContent = "A drawn bottle, as no picture of this bottle was found. Use Deep scan for a picture of your own."; el.hidden = false; }
+    else el.hidden = true;
+  }
 
   /* ---- one bottle, opened ---- */
   function open(i) {
@@ -1190,13 +1197,27 @@
     $("#detail-img").src = bottleUrls[i] || "";
     $("#detail-title").textContent = bottleTitle(b, i);
     $("#detail-sub").textContent = bottleSub(b);
+    showCredit(b);
     showCutNote(b);
     showLabel(b);
     loadDetailTurn();
     showShare(b);
+    refreshRec(i);
     detail.hidden = false;
     requestAnimationFrame(() => requestAnimationFrame(() => detail.classList.add("open")));
     haptic("light");
+  }
+  // Read the open bottle again from the phone's storage, so its label and photos are the saved ones and
+  // not pictures that went stale when the cut-out saved the bottle again.
+  function refreshRec(i) {
+    const b = books[i];
+    if (!b || !window.MMStore?.get) return Promise.resolve(b);
+    return MMStore.get(b.id).then((r) => {
+      if (!r || books[i] !== b) return books[i];
+      books[i] = r;
+      if (openIdx === i) { showLabel(r); showShare(r); }
+      return r;
+    }).catch(() => b);
   }
   function closeDetail() {
     if (openIdx < 0) return;
@@ -1257,6 +1278,12 @@
   }
   let dSuppress = false;
   dBtn.addEventListener("pointerdown", (e) => { if (dTurn) dTurn.start(e.clientX, e.clientY); });
+  $("#detail-back").addEventListener("click", () => {
+    if (!dTurn || !dTurn.ready) return;
+    const toBack = Math.abs(dTurn.angle) < 1.6;
+    dTurn.turnTo(toBack ? Math.PI : 0);
+    $("#detail-back").textContent = toBack ? "See the front" : "See the back";
+  });
   dBtn.addEventListener("pointermove", (e) => { if (dTurn && dTurn.move(e.clientX, e.clientY)) { e.preventDefault(); dBtn.setPointerCapture?.(e.pointerId); } });
   const dEnd = () => { if (dTurn && dTurn.end()) dSuppress = true; };
   dBtn.addEventListener("pointerup", dEnd);
@@ -1270,7 +1297,12 @@
     openRec = b || null;
     if (b && b.label) labelUrl = URL.createObjectURL(b.label);
     $("#detail-tip").hidden = false;
-    $("#detail-tip").textContent = (window.MMTurn ? "Drag sideways to turn it. " : "") + (labelUrl ? "Tap the label to read it, or the bottle to zoom in." : "Tap the bottle to zoom in.");
+    $("#detail-label").hidden = !labelUrl;
+    $("#detail-label").textContent = b && b.labelStrip ? "Read the whole label" : "Read the label";
+    // a deep scan has a picture of the back: a button turns the bottle round to it
+    const back = !!(b && (b.sides || []).some((sd) => sd && Math.abs(sd.angle) > 2));
+    $("#detail-back").hidden = !back || !dTurn; $("#detail-back").textContent = "See the back";
+    $("#detail-tip").textContent = (window.MMTurn ? "Drag sideways to turn it. " : "") + "Tap the bottle to zoom in.";
   }
   // Where the label sits on the cut-out bottle, top to bottom: the crosshair's height during the scan.
   function labelBand(b) {
@@ -1303,19 +1335,50 @@
     Z.x += px * (Z.s - ns); Z.y += py * (Z.s - ns); Z.s = ns; clampZ(); applyZ(anim);
   }
   function resetZ() { Z.s = 1; Z.x = 0; Z.y = 0; applyZ(false); }
-  function showView(which) {
+  // Size the picture to fit the space between the buttons and the hint, in pixels. (Left to CSS, iPhones
+  // sometimes laid it out at its full size, so the view opened zoomed in on the neck.)
+  function fitImg() {
+    const nw = vimg.naturalWidth, nh = vimg.naturalHeight, sw = stage.clientWidth, sh = stage.clientHeight;
+    if (!nw || !nh || !sw || !sh) return false;
+    const k = Math.min(sw / nw, sh / nh);
+    vimg.style.width = Math.round(nw * k) + "px"; vimg.style.height = Math.round(nh * k) + "px";
+    return true;
+  }
+  let viewTry = 0;
+  function showView(which, retry) {
     Z.showing = which;
+    if (!retry) viewTry = 0;
+    vimg.style.visibility = "hidden"; vimg.style.width = vimg.style.height = "";
+    vimg.onerror = () => {
+      if (Z.showing !== which || openIdx < 0) return;
+      if (viewTry++ < 1) {   // a stale picture: read the bottle again and try once more
+        refreshRec(openIdx).then((r) => {
+          if (which === "bottle" && r && r.cut) { if (bottleUrls[openIdx]) URL.revokeObjectURL(bottleUrls[openIdx]); bottleUrls[openIdx] = URL.createObjectURL(r.cut); }
+          showView(which, true);
+        });
+      } else $("#view-tip").textContent = "This picture didn't load. Close the bottle and open it again.";
+    };
     vimg.src = which === "label" ? labelUrl : (bottleUrls[openIdx] || "");
     vimg.alt = which === "label" ? "The bottle's label, close up" : "The bottle";
     $("#view-back").hidden = which !== "label";
     $("#view-tip").textContent = which === "label" ? "Pinch or double-tap to zoom"
       : (vTurn ? "Drag sideways to turn it · " : "") + (labelUrl ? "tap the label to read it · pinch to zoom" : "pinch to zoom");
     if (vTurn) { vTurn.reset(true); vCan.classList.remove("on"); }
-    const ready = () => { resetZ(); if (vTurn && which === "bottle") { try { vTurn.load(vimg, openSides); } catch {} placeOver(vCan, vimg); } };
+    const ready = () => {
+      fitImg(); vimg.style.visibility = ""; resetZ();
+      if (vTurn && which === "bottle") { try { vTurn.load(vimg, openSides); } catch {} placeOver(vCan, vimg); }
+      // the whole label unrolled flat is long and thin: open it filling the height, so it can be read by dragging along it
+      if (which === "label" && vimg.offsetHeight && stage.clientHeight / vimg.offsetHeight > 1.6) {
+        const r = stage.getBoundingClientRect();
+        zoomAt(r.left + r.width / 2, r.top + r.height / 2, Math.min(6, stage.clientHeight * 0.92 / vimg.offsetHeight), false);
+        $("#view-tip").textContent = "Drag along the label to read it · pinch to zoom";
+      }
+    };
     resetZ(); vimg.onload = ready;
     if (vimg.complete && vimg.naturalWidth) ready();
   }
   function openView(which) { if (openIdx < 0) return; view.hidden = false; showView(which); haptic("light"); }
+  addEventListener("resize", () => { if (!view.hidden && fitImg()) { resetZ(); if (vTurn) placeOver(vCan, vimg); } });
   function closeView() { view.hidden = true; }
   // a tap on the bottle's label band (when not zoomed in) shows the close-up of the label
   function tapAt(cx, cy) {
@@ -1384,6 +1447,7 @@
   // iPhone's own pinch gesture events would zoom the whole page
   stage.addEventListener("gesturestart", (e) => e.preventDefault());
   $("#view-back").addEventListener("click", () => showView("bottle"));
+  $("#detail-label").addEventListener("click", () => { if (labelUrl) openView("label"); });
   $("#view-close").addEventListener("click", closeView);
   addEventListener("keydown", (e) => { if (e.key === "Escape" && !view.hidden) { e.stopImmediatePropagation(); closeView(); } }, true);
   $("#detail-close").addEventListener("click", closeDetail);
@@ -1425,12 +1489,44 @@
       startCutouts();
     });
   }
+  /* ---- choosing quick or deep scan ---- */
+  const pick = $("#scanpick");
+  function openPick() {
+    if (window.MMScanner?.isOpen || window.MMQuick?.isOpen) return;
+    if (!window.MMQuick) { openScanner(); return; }
+    pick.hidden = false;
+    window.MMQuick.warm?.();
+  }
+  function closePick() { pick.hidden = true; }
+  $("#pickCancel").addEventListener("click", closePick);
+  $("#pick-scrim").addEventListener("click", closePick);
+  $("#pickDeep").addEventListener("click", () => { closePick(); openScanner(); });
+  $("#pickQuick").addEventListener("click", () => { closePick(); openQuick(); });
+  function openQuick() {
+    if (!window.MMQuick || MMQuick.isOpen) return;
+    if (openIdx >= 0) closeDetail();
+    history.pushState({ mmScan: 1 }, "", "#scan");
+    themeMeta?.setAttribute("content", "#120c07");
+    MMQuick.open();
+  }
+  function closeQuick() {
+    if (!window.MMQuick?.isOpen) return;
+    const added = MMQuick.close();
+    themeMeta?.setAttribute("content", "#f4f0e8");
+    MMStore.idle().then(() => reloadShelf(added ? {} : { focus: Math.max(0, current) })).then(() => {
+      if (added) haptic("medium");
+      startCutouts();
+    });
+  }
   function doneScanning() {
     if (history.state?.mmScan) history.back(); // popstate closes it, so the back gesture and Done act the same
-    else closeScanner();
+    else { closeScanner(); closeQuick(); }
   }
-  addEventListener("popstate", () => { if (window.MMScanner?.isOpen) closeScanner(); });
-  $("#scan-btn").addEventListener("click", openScanner);
+  addEventListener("popstate", () => { if (window.MMScanner?.isOpen) closeScanner(); if (window.MMQuick?.isOpen) closeQuick(); });
+  $("#scan-btn").addEventListener("click", openPick);
+  $("#qDone").addEventListener("click", doneScanning);
+  // a quick-scanned bottle got its real picture: cut it out once the scanner is closed
+  addEventListener("mm-bottle-changed", () => { if (!window.MMQuick?.isOpen && !window.MMScanner?.isOpen) reloadShelf({ focus: Math.max(0, current) }).then(startCutouts); });
   $("#scDone").addEventListener("click", doneScanning);
   $("#scShelf").addEventListener("click", doneScanning);
   // A reload while the scanner was open lands back on the shelf.
@@ -1475,7 +1571,7 @@
       btn.dataset.ar = ar.toFixed(4);
       const img = btn.querySelector("img");
       if (img) img.src = url;
-      if (openIdx === i) { $("#detail-img").src = url; showCutNote(rec); }
+      if (openIdx === i) { $("#detail-img").src = url; showCutNote(rec); refreshRec(i); }
       changed = true;
     }
     fresh.clear();

@@ -56,18 +56,19 @@
   <div class="mm-view" id="bottleview" hidden role="dialog" aria-modal="true" aria-label="The bottle, close up">
     <div class="mm-view-stage" id="view-stage"><img id="view-img" alt="" draggable="false"><canvas class="mm-turn" id="view-turn" aria-hidden="true"></canvas></div>
     <p class="mm-view-tip" id="view-tip"></p>
-    <button type="button" class="mm-view-back" id="view-back" hidden>Whole bottle</button>
+    <button type="button" class="mm-view-back" id="view-back" hidden>&lsaquo; Back to bottle</button>
     <button type="button" class="mm-view-close" id="view-close" aria-label="Close">×</button>
   </div>
   <div class="mm-detail" id="detail" hidden role="dialog" aria-modal="true" aria-labelledby="detail-title">
     <div class="mm-detail-scrim" id="detail-scrim"></div>
     <div class="mm-sheet">
       <button type="button" class="mm-bottle-btn" id="detail-open" aria-label="Look closer at the bottle"><img id="detail-img" alt="" draggable="false"><canvas class="mm-turn" id="detail-turn" aria-hidden="true"></canvas></button>
+      <div class="mm-detail-acts"><button type="button" class="mm-readlabel" id="detail-label" hidden>Read the label</button><button type="button" class="mm-readlabel" id="detail-back" hidden>See the back</button></div>
       <p class="mm-note" id="detail-tip" hidden>Tap the label to read it, or the bottle to zoom</p>
       <h2 id="detail-title"></h2>
       <p id="detail-sub"></p>
       <p class="mm-note mm-cut" id="detail-cut" hidden></p>
-      <p class="mm-note">Naming bottles comes next: Maltmates will recognise the exact bottle for you.</p>
+      <p class="mm-note" id="detail-credit" hidden></p>
       <button type="button" class="mm-share" id="detail-share" hidden>Share this scan's photos</button>
       <div class="mm-sheet-actions">
         <button type="button" id="detail-remove">Remove</button>
@@ -86,7 +87,7 @@
         <button class="sc-chip" data-style="rings" aria-pressed="false">Rings</button>
         <button class="sc-chip" data-style="pour" aria-pressed="false">Pour</button>
       </div>
-      <div class="sc-step" id="scStep" hidden aria-live="polite"><span class="s1"><b>1</b>Whole bottle</span><span class="s2"><b>2</b>Label</span></div>
+      <div class="sc-step" id="scStep" hidden aria-live="polite"><span class="s1"><b>1</b>Front</span><span class="s2"><b>2</b>Label</span><span class="s3"><b>3</b>Back</span></div>
       <button class="sc-iconbtn" id="menuBtn" aria-label="More">⋯</button>
     </div>
 
@@ -100,13 +101,14 @@
     </div>
 
     <div class="sc-hint" id="hint">Find a bottle</div>
+    <div class="sc-sweep" id="scSweep" hidden><canvas class="sc-prev" id="scPrev" aria-label="The label so far"></canvas><div class="sc-bar"><i id="scBar"></i></div><button class="sc-btn primary" id="scSweepDone" type="button" hidden>That's the label</button><button class="sc-btn" id="scSkip" type="button" hidden>Skip</button></div>
     <button class="sc-shelf" id="scShelf" type="button" aria-label="Done, see your shelf"><span class="sc-count" id="scCount">Done</span></button>
     <div class="sc-toast" id="toast"></div>
 
     <div class="sc-start" id="start" hidden>
       <div class="sc-card">
         <h1>Malt<b>mates</b></h1>
-        <p>Line the bottle up with the outline, then move closer to the label. It takes the pictures itself. Then point at the next bottle, as many as you like.</p>
+        <p>Line the bottle up with the outline, then move slowly round its label, then turn it round for the back. It takes the pictures itself. Then point at the next bottle, as many as you like.</p>
         <button class="sc-btn primary" id="goCamera">Start scanning</button>
         <button class="sc-btn" id="goDemo">Watch the demo</button>
         <button class="sc-btn" id="goVideo">Play a video of a bottle</button>
@@ -114,6 +116,35 @@
       </div>
     </div>
     <input type="file" id="file" accept="video/*">
+  </section>
+
+  <div class="mm-pick" id="scanpick" hidden role="dialog" aria-modal="true" aria-labelledby="pick-title">
+    <div class="mm-pick-scrim" id="pick-scrim"></div>
+    <div class="mm-pick-card">
+      <h2 id="pick-title">Add bottles</h2>
+      <button type="button" class="mm-pick-opt" id="pickQuick"><b>Quick scan</b><span>Point at the label. Maltmates reads it, names the bottle and puts a picture of it on your shelf.</span></button>
+      <button type="button" class="mm-pick-opt" id="pickDeep"><b>Deep scan</b><span>Photograph your own bottle, slowly, for a picture of the real thing on your shelf.</span></button>
+      <button type="button" class="mm-pick-cancel" id="pickCancel">Cancel</button>
+    </div>
+  </div>
+
+  <section id="quick" hidden aria-label="Quick scan">
+    <video id="qVideo" playsinline muted autoplay></video>
+    <div class="q-top"><span class="q-brand">Quick <b>scan</b></span></div>
+    <div class="q-guide" id="qGuide" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <p class="q-hint" id="qHint" aria-live="polite">Point at the front label</p>
+    <button class="sc-shelf q-shelf" id="qDone" type="button" aria-label="Done, see your shelf"><span class="sc-count" id="qCount">Done</span></button>
+    <div class="q-toast" id="qToast" aria-live="polite"></div>
+    <div class="q-sheet" id="qSheet" hidden>
+      <div class="q-res">
+        <img id="qPic" alt="">
+        <div class="q-txt"><p class="q-kicker" id="qKicker">Is this your bottle?</p><h3 id="qName"></h3><p class="q-sub" id="qSub"></p><p class="q-credit" id="qCredit"></p></div>
+      </div>
+      <div class="q-alts" id="qAlts" hidden></div>
+      <form class="q-type" id="qType" hidden><input id="qInput" type="text" placeholder="Type the bottle's name" autocomplete="off" autocapitalize="words" enterkeyhint="done"></form>
+      <div class="q-actions"><button type="button" id="qNo">Not this one</button><button type="button" class="primary" id="qYes">Add to shelf</button></div>
+      <p class="q-small">The label is read on your phone. To find a picture, Maltmates sends only the bottle's name to Open Food Facts.</p>
+    </div>
   </section>
 
   <!-- Hidden iOS 18 switch haptic proxy (as in Treebook) -->
@@ -124,6 +155,7 @@
 
   <noscript><p style="padding:2rem">Maltmates needs JavaScript.</p></noscript>
   <script src="store.js"></script>
+  <script type="module" src="sweep.mjs"></script>
   <script src="scan.js"></script>
   <script src="cutout.js"></script>
   <script src="turn.js"></script>
